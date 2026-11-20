@@ -1,0 +1,8 @@
+spring:
+  datasource:
+    url: ${TEST_DB_URL}
+    username: ${TEST_DB_USERNAME}
+    password: ${TEST_DB_PASSWORD}
+silmu:
+  jwt:
+    secret: isolated-integration-test-signing-key-32-bytes
