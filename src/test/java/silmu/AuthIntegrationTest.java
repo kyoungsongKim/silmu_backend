@@ -100,9 +100,11 @@ class AuthIntegrationTest {
     void validatesRequestAndLimitsCors() throws Exception {
         mvc.perform(post("/login").contentType(MediaType.APPLICATION_JSON).content("{}"))
                 .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
-        mvc.perform(options("/login").header("Origin", "http://localhost:8084")
-                .header("Access-Control-Request-Method", "POST"))
-                .andExpect(status().isOk()).andExpect(header().string("Access-Control-Allow-Origin", "http://localhost:8084"));
+        for (var origin : new String[] {"http://localhost:8084", "http://127.0.0.1:8084"}) {
+            mvc.perform(options("/login").header("Origin", origin)
+                    .header("Access-Control-Request-Method", "POST"))
+                    .andExpect(status().isOk()).andExpect(header().string("Access-Control-Allow-Origin", origin));
+        }
         mvc.perform(options("/login").header("Origin", "https://untrusted.example")
                 .header("Access-Control-Request-Method", "POST"))
                 .andExpect(status().isForbidden());
