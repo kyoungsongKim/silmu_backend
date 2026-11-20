@@ -113,6 +113,7 @@ class AuthIntegrationTest {
     @Test
     void healthChecksDatabaseWithoutExposingDetails() throws Exception {
         mvc.perform(get("/actuator/health")).andExpect(status().isOk())
+                .andExpect(header().string("X-Silmu-Release", "development"))
                 .andExpect(jsonPath("$.status").value("UP"))
                 .andExpect(jsonPath("$.components").doesNotExist());
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM flyway_schema_history WHERE success=true", Integer.class))

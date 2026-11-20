@@ -1,0 +1,53 @@
+schemaVersion: '2.2'
+description: Verify a Silmu be release from S3 and switch its red/blue systemd slot.
+parameters:
+  version:
+    type: String
+    allowedPattern: '^[0-9]+-[0-9]+-[0-9a-f]{7}$'
+    interpolationType: ENV_VAR
+  bucket:
+    type: String
+    allowedPattern: '^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$'
+    interpolationType: ENV_VAR
+  region:
+    type: String
+    allowedPattern: '^[a-z]{2}(-gov)?-[a-z]+-[0-9]+$'
+    interpolationType: ENV_VAR
+mainSteps:
+  - action: aws:runShellScript
+    name: deploySilmuBE
+    precondition:
+      StringEquals: [platformType, Linux]
+    inputs:
+      timeoutSeconds: '900'
+      runCommand:
+        - |
+          bash -s <<'BASH'
+          set -Eeuo pipefail
+          umask 027
+          VERSION="${SSM_version:?Update SSM Agent for ENV_VAR parameter support}"
+          BUCKET="${SSM_bucket:?}"
+          REGION="${SSM_region:?}"
+          [[ "$VERSION" =~ ^[0-9]+-[0-9]+-[0-9a-f]{7}$ ]]
+          WORK_DIR=$(mktemp -d /var/tmp/silmu-be-deploy.XXXXXX)
+          trap 'rm -rf -- "$WORK_DIR"' EXIT
+          cd "$WORK_DIR"
+          aws_ec2_role() {
+            env -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN \
+              -u AWS_PROFILE -u AWS_ROLE_ARN -u AWS_WEB_IDENTITY_TOKEN_FILE \
+              AWS_SHARED_CREDENTIALS_FILE=/dev/null AWS_CONFIG_FILE=/dev/null \
+              AWS_DEFAULT_REGION="$REGION" aws "$@"
+          }
+          PREFIX="s3://$BUCKET/silmu/be/releases/$VERSION"
+          aws_ec2_role s3 cp "$PREFIX/silmu-be.tar.gz" . --only-show-errors
+          aws_ec2_role s3 cp "$PREFIX/silmu-be.tar.gz.sha256" . --only-show-errors
+          EXPECTED=$(awk '{print $1}' silmu-be.tar.gz.sha256)
+          [[ "$EXPECTED" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  %s\n' "$EXPECTED" silmu-be.tar.gz | sha256sum -c -
+          python3 - <<'PYTHON'
+          import tarfile
+          with tarfile.open('silmu-be.tar.gz') as archive:
+              archive.extractall('release', filter='data')
+          PYTHON
+          bash release/scripts/deploy/deploy.sh "$VERSION" "$WORK_DIR/release"
+          BASH

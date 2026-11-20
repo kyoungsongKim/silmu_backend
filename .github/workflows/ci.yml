@@ -1,10 +1,23 @@
-name: Backend CI
-on: [push, pull_request, workflow_dispatch]
+name: Backend CI and Red Blue Deploy
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: "Optional existing S3 release version for rollback (run-attempt-sha)"
+        required: false
+        type: string
+concurrency:
+  group: silmu-be-${{ github.ref }}
+  cancel-in-progress: false
 permissions:
   contents: read
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     services:
       mariadb:
@@ -21,10 +34,67 @@ jobs:
       TEST_DB_USERNAME: root
       TEST_DB_PASSWORD: ci-disposable-password
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-java@v5.6.0
         with:
           distribution: temurin
-          java-version: '21'
+          java-version: "21"
           cache: gradle
       - run: ./gradlew clean test bootJar --no-daemon
+      - name: Deployment failure and rollback tests
+        run: |
+          bash -n scripts/deploy/deploy.sh
+          bash -n scripts/deploy/install-server.sh
+          bash -n scripts/deploy/trigger-ssm.sh
+          python3 -m unittest discover -s tests/deploy -v
+      - name: Package verified production release
+        id: release
+        run: |
+          VERSION="${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}-${GITHUB_SHA:0:7}"
+          python3 scripts/deploy/package-release.py "$VERSION"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+      - name: Retain verified release
+        uses: actions/upload-artifact@v6
+        with:
+          name: silmu-be-release
+          path: dist/silmu-be.tar.gz*
+          retention-days: 7
+
+  deploy:
+    needs: verify
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION || 'ap-northeast-2' }}
+      DEPLOY_S3_BUCKET: ${{ vars.DEPLOY_S3_BUCKET }}
+      INSTANCE_ID: ${{ vars.DEPLOY_INSTANCE_ID }}
+      SSM_DOCUMENT: silmu-be-deploy
+      VERSION: ${{ inputs.release_version || needs.verify.outputs.version }}
+      DEPLOY_ROLE: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Validate deployment configuration
+        run: |
+          : "${DEPLOY_ROLE:?Set AWS_DEPLOY_ROLE_ARN}" "${INSTANCE_ID:?Set DEPLOY_INSTANCE_ID}" "${DEPLOY_S3_BUCKET:?Set DEPLOY_S3_BUCKET}"
+          [[ "$VERSION" =~ ^[0-9]+-[0-9]+-[0-9a-f]{7}$ ]]
+      - uses: actions/download-artifact@v5
+        if: inputs.release_version == ''
+        with:
+          name: silmu-be-release
+          path: dist
+      - uses: aws-actions/configure-aws-credentials@v6.1.1
+        with:
+          role-to-assume: ${{ env.DEPLOY_ROLE }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Upload verified release
+        if: inputs.release_version == ''
+        run: |
+          PREFIX="s3://${DEPLOY_S3_BUCKET}/silmu/be/releases/${VERSION}"
+          aws s3 cp dist/silmu-be.tar.gz "$PREFIX/silmu-be.tar.gz" --sse AES256 --only-show-errors
+          aws s3 cp dist/silmu-be.tar.gz.sha256 "$PREFIX/silmu-be.tar.gz.sha256" --sse AES256 --only-show-errors
+      - name: Deploy through SSM (also used for rollback)
+        run: bash scripts/deploy/trigger-ssm.sh

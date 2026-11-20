@@ -66,11 +66,11 @@ unset SILMU_USER_PASSWORD
 
 ## API
 
-| 메서드 | 경로 | 요청 / 응답 |
-| --- | --- | --- |
-| POST | `/login` 또는 `/api/auth/sign-in` | `{ "userId": "admin", "password": "..." }` → `{ "accessToken": "...", "tokenType": "Bearer", "expiresIn": 43200, "user": { "id", "name", "role" } }` |
-| GET | `/api/auth/me` | `Authorization: Bearer <accessToken>` → `{ "user": { "id", "name", "role" } }` |
-| GET | `/actuator/health` | DB 포함 상태 → `{ "status": "UP" }` |
+| 메서드 | 경로                              | 요청 / 응답                                                                                                                                          |
+| ------ | --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| POST   | `/login` 또는 `/api/auth/sign-in` | `{ "userId": "admin", "password": "..." }` → `{ "accessToken": "...", "tokenType": "Bearer", "expiresIn": 43200, "user": { "id", "name", "role" } }` |
+| GET    | `/api/auth/me`                    | `Authorization: Bearer <accessToken>` → `{ "user": { "id", "name", "role" } }`                                                                       |
+| GET    | `/actuator/health`                | DB 포함 상태 → `{ "status": "UP" }`                                                                                                                  |
 
 토큰 유효기간은 12시간입니다. `/me`의 계정은 JWT에서만 식별하며 임의의 `userId` 파라미터를 신뢰하지 않습니다. 매 인증 요청에서 활성 계정을 확인하므로 비활성화된 계정은 기존 토큰으로도 접근할 수 없습니다. 인증 응답과 오류는 `Cache-Control: no-store`입니다. 잘못된 아이디와 비밀번호는 동일한 `401 INVALID_CREDENTIALS` 응답입니다.
 
@@ -91,4 +91,4 @@ export TEST_DB_PASSWORD='<테스트 DB 비밀번호>'
 ./gradlew clean test bootJar
 ```
 
-테스트 DB와 권한은 사전에 별도로 준비해야 합니다. 통합 테스트는 로컬 호스트와 `/silmu_test` URL만 허용하고 테스트 데이터는 트랜잭션으로 되돌립니다. 운영 또는 공유 DB를 지정하지 마세요. GitHub Actions는 전용 MariaDB 10.11 서비스에서 Flyway·Hibernate 검증과 모든 테스트를 실행합니다. GitHub push는 CI만 실행하며 운영 서버에 배포하지 않습니다.
+테스트 DB와 권한은 사전에 별도로 준비해야 합니다. 통합 테스트는 로컬 호스트와 `/silmu_test` URL만 허용하고 테스트 데이터는 트랜잭션으로 되돌립니다. 운영 또는 공유 DB를 지정하지 마세요. GitHub Actions는 전용 MariaDB 10.11 서비스에서 Flyway·Hibernate 검증과 모든 테스트를 실행합니다. red/blue 자동 배포는 `DEPLOY_ENABLED=true` 설정 이후에 활성화됩니다. [배포 가이드](docs/deployment.md)를 참고하세요.

@@ -1,0 +1,24 @@
+[Unit]
+Description=Silmu BE slot %i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=silmu-be
+Group=silmu-be
+WorkingDirectory=/opt/silmu/be/slots/%i
+Environment=TZ=Asia/Seoul
+EnvironmentFile=/etc/silmu/silmu-be.env
+EnvironmentFile=/opt/silmu/be/slots/%i/release.env
+ExecStart=/usr/bin/java -Xms128m -Xmx512m -jar app.jar --server.address=127.0.0.1 --server.port=%i --server.shutdown=graceful --spring.lifecycle.timeout-per-shutdown-phase=30s
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=45
+KillSignal=SIGTERM
+NoNewPrivileges=true
+PrivateTmp=true
+SyslogIdentifier=silmu-be-%i
+
+[Install]
+WantedBy=multi-user.target
