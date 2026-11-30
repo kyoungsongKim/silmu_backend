@@ -1,0 +1,8 @@
+<!doctype html><html xmlns:th="http://www.thymeleaf.org" th:lang="${#locale.language}"><body>
+<table role="presentation" style="max-width:600px;margin:auto;font-family:sans-serif"><tr><td>
+<h1 th:text="#{c.brand}"></h1><p th:text="#{st.mailNotice}"></p>
+<p th:if="${!#strings.isEmpty(body)}" th:text="${body}"></p>
+<p><span th:text="#{st.due}"></span>: <b th:text="${due}"></b> KST</p>
+<p><a th:href="${link}" th:text="#{st.open}"></a></p>
+<p th:text="#{st.mailSecurity}"></p>
+</td></tr></table></body></html>

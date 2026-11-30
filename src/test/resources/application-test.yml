@@ -2,7 +2,15 @@ spring:
   datasource:
     url: ${TEST_DB_URL}
     username: ${TEST_DB_USERNAME}
-    password: ${TEST_DB_PASSWORD}
+    password: ${TEST_DB_PASSWORD:}
 silmu:
   jwt:
     secret: isolated-integration-test-signing-key-32-bytes
+CARD_ENCRYPTION_KEY: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
+CARD_SEARCH_HASH_KEY: YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODk=
+portal:
+  scheduler:
+    enabled: false
+  mail:
+    enabled: false
+  files: ${java.io.tmpdir}/silmu-portal-tests

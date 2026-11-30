@@ -1,6 +1,6 @@
 # silmu_backend
 
-실무 업무 도구를 모아갈 silmu의 Spring Boot 백엔드 초기 버전입니다. 현재 범위는 **MariaDB 연결, 로그인, 내 계정 확인, 상태 확인**입니다.
+실무 포털의 Spring Boot 백엔드입니다. 기존 JWT 인증에 사용자·카드 관리, 거래 업로드, 정산, 사용금액 집계, 리스크 평가, 전자계약 기능을 연결했습니다. **관리자 연결·암호화 키·파일 보관·SMTP 설정은 [포털 이식 가이드](docs/portal.md)를 먼저 확인하세요.**
 
 ## 가져온 기본틀
 
@@ -42,7 +42,7 @@ Spring Boot는 `.env`를 자동으로 읽지 않습니다. 다른 터미널에�
 
 같은 MariaDB 서버에 **빈 silmu 전용 데이터베이스와 전용 DB 사용자**를 준비하고 `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`를 지정하면 됩니다. DB 기술은 teatime과 동일한 MariaDB 10.11을 사용합니다. 기존 teatime 데이터베이스나 DB 사용자 권한을 그대로 사용하지 마세요.
 
-silmu는 다른 테이블에 대한 외래키가 없으므로 자체 스키마를 `utf8mb4_unicode_ci`로 만듭니다. `Flyway V1`이 `silmu_users`를 만들고 Hibernate는 `validate`만 실행합니다. 애플리케이션이 데이터베이스 자체를 생성하지는 않습니다. 기존 teatime DB 마이그레이션은 포함하지 않습니다.
+전용 스키마를 `utf8mb4_unicode_ci`로 준비합니다. 기존 `Flyway V1`은 `silmu_users`를 만들고 새 V2~V14가 포털 테이블을 추가합니다. Hibernate는 `validate`만 실행합니다. 애플리케이션이 데이터베이스 자체를 생성하지는 않습니다. 기존 teatime DB 마이그레이션은 포함하지 않습니다.
 
 ### 첫 계정 생성
 
@@ -60,7 +60,7 @@ unset SILMU_USER_PASSWORD
 ```
 
 - 아이디는 3~64자의 영문 소문자·숫자·`.`·`_`·`-`이며 영문/숫자로 시작합니다. 로그인 시 대소문자와 앞뒤 공백을 정규화합니다.
-- `SILMU_USER_ROLE` 기본값은 `USER`이며 `ADMIN`도 가능합니다. 현재 버전은 별도 관리 화면이나 권한별 업무 기능을 제공하지 않습니다.
+- `SILMU_USER_ROLE` 기본값은 `USER`이며 `ADMIN`도 가능합니다. 업무 관리자는 [포털 가이드](docs/portal.md)의 명시적 연결 절차로 페이지 권한을 부여합니다.
 - 비밀번호는 BCrypt 해시만 저장합니다. 중복 아이디는 오류로 종료하며 기존 계정을 덮어쓰지 않습니다.
 - 기본 계정, 기본 비밀번호, 앱 시작 시 자동 계정 생성은 없습니다.
 

@@ -1,0 +1,3 @@
+ALTER TABLE card
+    ADD remaining_points BIGINT NULL CHECK (remaining_points BETWEEN 0 AND 999999999999999),
+    ADD card_limit BIGINT NULL CHECK (card_limit BETWEEN 0 AND 999999999999999);

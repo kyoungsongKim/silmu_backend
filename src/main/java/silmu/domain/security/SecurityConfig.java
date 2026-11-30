@@ -35,7 +35,7 @@ public class SecurityConfig {
                 .formLogin(form -> form.disable()).httpBasic(basic -> basic.disable())
                 .logout(logout -> logout.disable()).requestCache(cache -> cache.disable())
                 .authorizeHttpRequests(auth -> auth
-                        .requestMatchers("/login", "/api/auth/sign-in", "/actuator/health").permitAll()
+                        .requestMatchers("/login", "/api/auth/sign-in", "/actuator/health", "/api/card/**").permitAll()
                         .anyRequest().authenticated())
                 .exceptionHandling(errors -> errors
                         .authenticationEntryPoint((req, res, error) ->

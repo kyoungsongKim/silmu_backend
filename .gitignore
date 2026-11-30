@@ -1,5 +1,8 @@
 .gradle/
 build/
+uploads/
+bin/
+*.code-workspace
 dist/
 __pycache__/
 *.pyc

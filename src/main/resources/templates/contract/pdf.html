@@ -1,0 +1,6 @@
+<html xmlns:th="http://www.thymeleaf.org"><head><meta charset="UTF-8"/><style>@page{size:A4;margin:18mm}body{font-family:NotoSans,NotoKR,NotoThai;font-size:10pt;line-height:1.6}h1{font-size:18pt}h2{font-size:13pt}p{white-space:pre-wrap;word-wrap:break-word}.proof{page-break-inside:avoid;border:1px solid #888;padding:12px}.hash{font-size:7pt;word-wrap:break-word}img{max-width:160px;max-height:100px}</style></head><body>
+<h1 th:text="${s.title}"></h1><p th:text="${s.name+' · '+s.unit+' · '+s.email}"></p><p th:text="${s.start+' ~ '+s.end}"></p><p th:text="${s.cards}"></p>
+<p th:text="${s.texts.ko}"></p><p><span th:text="#{con.limit}"></span>: <span th:text="${s.monthlyLimit}"></span> KRW</p><p th:text="${s.scope}"></p><p th:text="${s.special}"></p>
+<div th:each="translation:${translations}"><h2 th:text="#{cw.reference}"></h2><p th:text="${translation}"></p></div>
+<div class="proof"><h2 th:text="#{cw.signatureRecord}"></h2><p th:text="${'#'+contractId}"></p><p th:text="${typedName}"></p><img th:if="${signatureImage!=null}" th:src="${signatureImage}"/><img th:if="${sealImage!=null}" th:src="${sealImage}"/><p th:text="${signedAt+' KST'}"></p><p th:text="${ip}"></p><p th:text="${agent}"></p><p class="hash" th:text="${documentHash}"></p></div>
+</body></html>

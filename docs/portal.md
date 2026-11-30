@@ -1,0 +1,74 @@
+# CB portal migration (0.1.3)
+
+The business services from cb-portal are exposed as JSON APIs. Administration uses
+the existing Silmu JWT and an active `silmu_users` ADMIN. The Next.js repository
+provides the browser UI; Thymeleaf is used only for email and PDF rendering.
+
+## Setup
+
+1. Configure the existing DB/JWT settings plus `.env.example` portal settings.
+   `CARD_ENCRYPTION_KEY` and `CARD_SEARCH_HASH_KEY` are independent base64-encoded
+   32-byte secrets. Keep them stable and backed up: changing them makes existing
+   encrypted card/account numbers, attachments, and links unreadable or unmatchable.
+2. Start the backend. Flyway applies new V2–V14 migrations; V1 is unchanged.
+   Use a dedicated Silmu database, not an existing cb-portal schema.
+3. Create an ADMIN explicitly with the existing `createUser` command if necessary.
+4. Link that exact JWT login to portal permissions explicitly:
+
+   ```bash
+   export CB_ADMIN_LOGIN=admin
+   export CB_ADMIN_NAME='Portal administrator'
+   export CB_ADMIN_EMAIL='operator@example.com'
+   export CB_ADMIN_GROUP=SUPER_ADMIN
+   ./gradlew createPortalAdmin --console=plain
+   ```
+
+   This command does not overwrite users or create login credentials. Later page
+   overrides are managed in the administrator screen. JWT role ADMIN alone does
+   not grant portal access. No accounts are seeded during startup or migration.
+5. Set `PORTAL_BASE_URL` to the public Next.js URL so statement and contract links
+   open the correct frontend. Configure SMTP including `SMTP_FROM` before enabling
+   `SMTP_ENABLED`. Enable `PORTAL_SCHEDULER_ENABLED` only when ready for scheduled
+   issuance/reminders. Both default to false.
+
+Use a persistent absolute `PORTAL_FILES` directory, writable by the backend and
+shared by red/blue slots. Back up this directory together with the database and
+secret keys. Existing deployment configuration remains in `docs/deployment.md`;
+add these settings to its backend environment file before deploying this version.
+
+## API and behavior
+
+- `/api/portal/bootstrap`: visible pages and effective permissions.
+- `/api/portal/users`, `/units`: users, shared login emails, additional statement
+  recipients, units, multiple cards, account mapping, dates, points, limits, PINs.
+- `/api/portal/mappings`, `/uploads/*`: bank-specific CSV/XLSX imports and an
+  actor-scoped, expiring preview ticket; matching uses encrypted account indexes.
+- `/api/portal/statements/*`: previous-month issuance, submissions, attachments,
+  approval, waivers, mail history, configured accounting-workbook downloads.
+- `/api/portal/spending`, `/risks/*`: annual/monthly totals, monthly incidents,
+  unknown-month legacy counts, configurable A–F thresholds; first-year grade F.
+- `/api/portal/contracts/*`: versioned multilingual templates, seals, drafts,
+  signed snapshots and annual history PDFs.
+- `/api/portal/management/*`, settings and export-template routes: effective page
+  permissions, schedules, mail templates, workbook mappings and category codes.
+- `/api/card/*`: separate scoped short-lived card JWTs, PIN change, statement
+  editing/submission and contract read acknowledgement/signature. Admin JWTs do
+  not replace card authorization; link expiry and current status are checked.
+
+The original phase-two voucher/payroll/healthcare placeholders remain placeholders.
+Accounting workbook configuration is linked from voucher entry. Production data,
+old local databases, Excel imports and credentials are not part of this migration.
+Historical approved statements must be migrated separately with an agreed data map.
+
+## Verification
+
+Run `./gradlew test bootJar` with `TEST_DB_URL` pointing to a disposable loopback
+`silmu_test` database. Integration tests are skipped if that guarded URL is absent.
+They cover current JWT permissions, CRUD, actual upload and approval, export codes,
+scoped card sessions and signed contract PDFs.
+
+For the frontend's real browser suite, first explicitly create its test ADMIN,
+set `SILMU_E2E_USER_ID`, `SILMU_E2E_FILES` and the isolated `DB_*`/card keys, then run
+`./gradlew preparePortalBrowser`. The fixture tool rejects non-loopback/non-test
+databases. `portalBrowserLinks` exposes synthetic `@example.invalid` links only
+to local test files. Neither command runs on application startup.
