@@ -40,6 +40,38 @@ class PortalIntegrationTest {
     long create(String name,String email,String card)throws Exception{return postJson("/api/portal/users",member(name,email,card),authorization).path("id").asLong();}
     String loginCard(String token,String pin)throws Exception{return postJson("/api/card/login",Map.of("linkToken",token,"pin",pin),"").path("accessToken").asText();}
     String cardHeader(String token){return "Bearer "+token;}
+    Map<String,Object> migrationUser(long source,String card){
+        return Map.of("sourceId",source,"member",Map.of("name","Migrated "+source,"email","migration@example.invalid","lang","KO","status","ACTIVE","unitName","Migration unit","additionalEmails","copy@example.invalid"),
+            "pinHash",passwords.encode("4321"),"pinChangeRequired",false,"smsFeeEnabled",true,"createdAt","2025-01-02T09:00:00","unitCode","MIGRATION_UNIT",
+            "cards",List.of(Map.of("cardNo",card,"accountNo","1234567890"+source,"bankName","","status","ACTIVE","contractStart","2026-01-01","contractEnd","2026-12-31","remainingPoints",42,"cardLimit",100000)));
+    }
+    @Test void basicMigrationPreservesCredentialsFieldsSharedEmailsAndIsIdempotent()throws Exception{
+        var request=Map.of("users",List.of(migrationUser(9001,"4000000000009001"),migrationUser(9002,"4000000000009002")),
+            "units",List.of(Map.of("name","Unused migration unit","code","MIGRATION_UNUSED")));
+        var response=postJson("/api/portal/users/migrate",request,authorization);
+        long id=response.get(0).path("userId").asLong();
+        assertThat(passwords.matches("4321",jdbc.queryForObject("SELECT pin_hash FROM card_user WHERE id=?",String.class,id))).isTrue();
+        assertThat(jdbc.queryForObject("SELECT YEAR(created_at) FROM card_user WHERE id=?",Integer.class,id)).isEqualTo(2025);
+        var member=master.members(null,null,null).stream().filter(m->m.id()==id).findFirst().orElseThrow();
+        assertThat(member.smsFeeEnabled()).isTrue();assertThat(member.additionalEmails()).isEqualTo("copy@example.invalid");
+        assertThat(member.cards().getFirst().remainingPoints()).isEqualTo(42);
+        var repeated=postJson("/api/portal/users/migrate",request,authorization);
+        assertThat(repeated.get(0).path("created").asBoolean()).isFalse();
+        assertThat(repeated.get(0).path("userId").asLong()).isEqualTo(id);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM card_user WHERE email='migration@example.invalid'",Integer.class)).isEqualTo(2);
+        assertThat(master.units()).anyMatch(u->u.code().equals("MIGRATION_UNUSED"));
+    }
+    @Test @Transactional(propagation=org.springframework.transaction.annotation.Propagation.NOT_SUPPORTED)
+    void migrationRequiresSuperAdminAndInvalidCardRollsBackWholeBatch()throws Exception{
+        jdbc.update("UPDATE admin_user SET role_group_id=(SELECT id FROM role_group WHERE code='VIEWER') WHERE id=?",actor);em.clear();
+        var request=Map.of("users",List.of(migrationUser(9101,"4000000000009101")),"units",List.of());
+        mvc.perform(post("/api/portal/users/migrate").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(request))).andExpect(status().isForbidden());
+        jdbc.update("UPDATE admin_user SET role_group_id=(SELECT id FROM role_group WHERE code='SUPER_ADMIN') WHERE id=?",actor);em.clear();
+        request=Map.of("users",List.of(migrationUser(9101,"4000000000009101"),migrationUser(9102,"1234")),"units",List.of());
+        mvc.perform(post("/api/portal/users/migrate").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(request))).andExpect(status().isBadRequest());
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM card_user WHERE name IN ('Migrated 9101','Migrated 9102')",Integer.class)).isZero();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM setting WHERE `key` IN ('migration.basic.user.9101','migration.basic.user.9102')",Integer.class)).isZero();
+    }
     @Test void bankPreviewRemovalRestoreSmsReissueEvidenceAndVoucherImportPersistThroughApis()throws Exception {
         long user=create("Parity User","parity-flow@example.invalid","4000000000000307");
         mvc.perform(post("/api/portal/users/"+user+"/sms-fee").header("Authorization",authorization)
