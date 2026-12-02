@@ -92,6 +92,7 @@ public class SettlementMailService {
             var job=jdbc.queryForMap("SELECT * FROM mail_log WHERE id=?",id);
             long attempt=attempt(id,claimTime);
             try {
+                if(!activeRecipient(job))throw new RecipientInactiveException();
                 var link=links.status();if(!link.ready())throw new LinkException(link.code());
                 var message=sender.createMimeMessage();var helper=new MimeMessageHelper(message,job.get("attachment_path")!=null,"UTF-8");
                 helper.setFrom(from);helper.setTo((String)job.get("to_email"));helper.setSubject((String)job.get("subject"));
@@ -106,7 +107,7 @@ public class SettlementMailService {
                 jdbc.update("UPDATE mail_attempt SET status='SENT',finished_at=? WHERE id=?",LocalDateTime.now(clock),attempt);
             }catch(Exception ex) {
                 String error=errorCode(ex);
-                jdbc.update("UPDATE mail_log SET status='FAILED',next_attempt_at=?,error=?,error_code=? WHERE id=?",LocalDateTime.now(clock).plusMinutes(1),ex.getClass().getSimpleName(),error,id);
+                jdbc.update("UPDATE mail_log SET status='FAILED',next_attempt_at=?,error=?,error_code=?,retry_count=IF(?='RECIPIENT_INACTIVE',3,retry_count) WHERE id=?",LocalDateTime.now(clock).plusMinutes(1),ex.getClass().getSimpleName(),error,error,id);
                 jdbc.update("UPDATE mail_attempt SET status='FAILED',finished_at=?,error_code=? WHERE id=?",LocalDateTime.now(clock),error,attempt);
             }
         }return CompletableFuture.completedFuture(sent);
@@ -119,7 +120,16 @@ public class SettlementMailService {
         return key.getKey().longValue();
     }
     private static class LinkException extends RuntimeException {LinkException(String code){super(code);}}
+    private static class RecipientInactiveException extends RuntimeException {}
+    private boolean activeRecipient(Map<String,Object> job) {
+        Object id=job.get("settlement_id");String table="settlement";
+        if(id==null){id=job.get("contract_id");table="contract";}
+        if(id==null)return "UPLOAD_MISSING".equals(job.get("type"));
+        return jdbc.query("SELECT u.status FROM "+table+" s JOIN card_user u ON u.id=s.card_user_id WHERE s.id=?",
+            (r,n)->r.getString(1),id).stream().anyMatch("ACTIVE"::equals);
+    }
     private String errorCode(Exception ex) {
+        if(ex instanceof RecipientInactiveException)return "RECIPIENT_INACTIVE";
         if(ex instanceof LinkException)return ex.getMessage();
         if(ex instanceof org.springframework.mail.MailAuthenticationException)return "SMTP_AUTH";
         for(Throwable cause=ex;cause!=null;cause=cause.getCause())if(cause instanceof java.io.IOException)return "CONNECTION";

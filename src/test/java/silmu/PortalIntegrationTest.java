@@ -33,6 +33,7 @@ class PortalIntegrationTest {
     @Autowired MockMvc mvc;@Autowired ObjectMapper json;@Autowired JdbcTemplate jdbc;@Autowired EntityManager em;
     @Autowired PasswordEncoder passwords;@Autowired AuthProvider jwt;@Autowired MasterService master;@Autowired StatementService statements;
     @Autowired SettlementRepository db;@Autowired SecretCrypto crypto;@Autowired ContractWorkflowService contracts;@Autowired CardApiTokens cardTokens;
+    @Autowired org.springframework.context.ApplicationContext context;
     String login,authorization;long actor;
     @BeforeEach void fixture(){login="portal-"+UUID.randomUUID();jdbc.update("INSERT INTO silmu_users(id,name,password_hash,role,enabled) VALUES (?,'Portal Test',?,'ADMIN',TRUE)",login,passwords.encode("Portal-test-password!"));jdbc.update("INSERT INTO admin_user(login_id,password_hash,name,email,role_group_id) SELECT ?,?,'Portal Test',?,id FROM role_group WHERE code='SUPER_ADMIN'",login,passwords.encode("Portal-test-password!"),login+"@example.invalid");actor=jdbc.queryForObject("SELECT id FROM admin_user WHERE login_id=?",Long.class,login);authorization="Bearer "+jwt.createToken(login);}
     Map<String,Object> member(String name,String email,String card){var f=new HashMap<String,Object>();f.put("name",name);f.put("email",email);f.put("unitName","Portal Test Unit");f.put("lang","KO");f.put("pin","1234");f.put("status","ACTIVE");f.put("cardNo",card);f.put("bankName","Test Bank");f.put("accountNo",card.substring(8));f.put("contractStart","2026-01-01");f.put("contractEnd","2026-12-31");f.put("remainingPoints",1000);f.put("cardLimit",5000000);return f;}
@@ -40,6 +41,34 @@ class PortalIntegrationTest {
     long create(String name,String email,String card)throws Exception{return postJson("/api/portal/users",member(name,email,card),authorization).path("id").asLong();}
     String loginCard(String token,String pin)throws Exception{return postJson("/api/card/login",Map.of("linkToken",token,"pin",pin),"").path("accessToken").asText();}
     String cardHeader(String token){return "Bearer "+token;}
+    @Test @SuppressWarnings("unchecked") void mailDispatcherSendsActiveOutboxAndPermanentlySkipsInactiveUsers()throws Exception{
+        long user=create("Mail dispatch","mail-dispatch@example.invalid","4000000000009401");
+        var now=java.time.LocalDateTime.now(context.getBean(java.time.Clock.class));
+        var statement=new SettlementEntities.Statement();statement.cardUserId=user;statement.yearMonth="2099-01";statement.totalAmount=java.math.BigDecimal.ZERO;
+        statement.status="ISSUED";statement.issuedAt=now;statement.dueAt=now.plusDays(7);statement.tokenExpiresAt=now.plusDays(7);
+        String token=crypto.token();statement.tokenHash=SecretCrypto.digest(token);statement.tokenEnc=crypto.encryptText(token);db.save(statement);db.flush();
+        var sender=org.mockito.Mockito.mock(org.springframework.mail.javamail.JavaMailSender.class);
+        org.mockito.Mockito.when(sender.createMimeMessage()).thenReturn(new jakarta.mail.internet.MimeMessage(jakarta.mail.Session.getInstance(new Properties())));
+        var provider=(org.springframework.beans.factory.ObjectProvider<org.springframework.mail.javamail.JavaMailSender>)org.mockito.Mockito.mock(org.springframework.beans.factory.ObjectProvider.class);
+        org.mockito.Mockito.when(provider.getIfAvailable()).thenReturn(sender);
+        var links=org.mockito.Mockito.mock(silmu.portal.mail.PublicLinkService.class);
+        org.mockito.Mockito.when(links.status()).thenReturn(new silmu.portal.mail.PublicLinkService.Status(true,"READY","http://test"));
+        var service=new silmu.portal.mail.SettlementMailService(jdbc,crypto,context.getBean(org.thymeleaf.TemplateEngine.class),provider,
+            context.getBean(java.time.Clock.class),true,"sender@example.invalid","http://test",context,
+            context.getBean(silmu.portal.common.PrivateFiles.class),links);
+        service.enqueue(statement.id,"mail-dispatch@example.invalid","KO","ISSUED",crypto.token(),statement.dueAt.toString(),"active-dispatch");
+        assertThat(service.deliver().join()).isEqualTo(1);
+        org.mockito.Mockito.verify(sender).send(org.mockito.ArgumentMatchers.any(jakarta.mail.internet.MimeMessage.class));
+        assertThat(jdbc.queryForObject("SELECT status FROM mail_log WHERE delivery_key='active-dispatch'",String.class)).isEqualTo("SENT");
+        var member=db.get(SettlementEntities.Member.class,user);member.status="CLOSED";db.flush();
+        service.enqueue(statement.id,"mail-dispatch@example.invalid","KO","ISSUED",crypto.token(),statement.dueAt.toString(),"inactive-dispatch");
+        org.mockito.Mockito.clearInvocations(sender);
+        assertThat(service.deliver().join()).isZero();
+        org.mockito.Mockito.verifyNoInteractions(sender);
+        assertThat(jdbc.queryForObject("SELECT error_code FROM mail_log WHERE delivery_key='inactive-dispatch'",String.class)).isEqualTo("RECIPIENT_INACTIVE");
+        assertThat(jdbc.queryForObject("SELECT retry_count FROM mail_log WHERE delivery_key='inactive-dispatch'",Integer.class)).isEqualTo(3);
+        assertThat(service.deliver().join()).isZero();
+    }
     Map<String,Object> migrationUser(long source,String card){
         return Map.of("sourceId",source,"member",Map.of("name","Migrated "+source,"email","migration@example.invalid","lang","KO","status","ACTIVE","unitName","Migration unit","additionalEmails","copy@example.invalid"),
             "pinHash",passwords.encode("4321"),"pinChangeRequired",false,"smsFeeEnabled",true,"createdAt","2025-01-02T09:00:00","unitCode","MIGRATION_UNIT",
