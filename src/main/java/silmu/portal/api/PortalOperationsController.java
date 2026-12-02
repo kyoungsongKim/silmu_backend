@@ -71,6 +71,8 @@ public class PortalOperationsController {
     }
     @GetMapping("/mail/history/{id}/attempts") public List<MailHistoryService.Attempt> attempts(Authentication a,@PathVariable long id){require(a,"CB-SET-04",PermissionAction.VIEW);mail.get(id);return mail.attempts(id);}
     @PostMapping("/mail/history/{id}/retry") public void retry(Authentication a,@PathVariable long id,HttpServletRequest r){mail.retry(id,require(a,"CB-SET-04",PermissionAction.SEND),r.getRemoteAddr());}
+    @PostMapping("/mail/history/{id}/cancel") public MailHistoryService.Cancellation cancel(Authentication a,@PathVariable long id,HttpServletRequest r){return mail.cancel(List.of(id),require(a,"CB-SET-04",PermissionAction.SEND),r.getRemoteAddr());}
+    @PostMapping("/mail/cancel") public MailHistoryService.Cancellation cancel(Authentication a,@Valid @RequestBody Selection f,HttpServletRequest r){return mail.cancel(f.ids(),require(a,"CB-SET-04",PermissionAction.SEND),r.getRemoteAddr());}
     @GetMapping("/vouchers") public Listing list(Authentication a,@RequestParam(required=false)@DateTimeFormat(iso=DateTimeFormat.ISO.DATE)LocalDate from,@RequestParam(required=false)@DateTimeFormat(iso=DateTimeFormat.ISO.DATE)LocalDate to,@RequestParam(required=false)String search,@RequestParam(defaultValue="0")int page){
         voucher(a,PermissionAction.VIEW);return vouchers.list(from,to,search,page);
     }

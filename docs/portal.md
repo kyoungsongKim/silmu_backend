@@ -82,6 +82,12 @@ statement issuance. Requests are immediate queue entries, not future reservation
 The mail history API shows request, scheduled, next-attempt and sent timestamps
 in Korea time, delivery attempts and retryable failures. Issuance snapshots are
 available at `/api/portal/statements/issued-history`.
+Operators with `CB-SET-04/SEND` can cancel pending or failed statement emails
+individually at `/api/portal/mail/history/{id}/cancel` or in a selection at
+`/api/portal/mail/cancel` with `{ "ids": [...] }`. Cancellation atomically marks
+only unclaimed jobs `CANCELLED`, records the actor and time, and keeps statements
+and delivery history. Sent and sending jobs are unchanged. Cancelled jobs are
+excluded from the waiting queue and cannot be retried or dispatched.
 Before delivery, the public backend health route must identify the same database
 instance at `PORTAL_BASE_URL/backend/api/card/health`. Keep the production origin
 and persistent card encryption keys configured; localhost links do not work for

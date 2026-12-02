@@ -41,6 +41,43 @@ class PortalIntegrationTest {
     long create(String name,String email,String card)throws Exception{return postJson("/api/portal/users",member(name,email,card),authorization).path("id").asLong();}
     String loginCard(String token,String pin)throws Exception{return postJson("/api/card/login",Map.of("linkToken",token,"pin",pin),"").path("accessToken").asText();}
     String cardHeader(String token){return "Bearer "+token;}
+    @Test @SuppressWarnings("unchecked") void cancelledOutboxNeverSendsAndCannotBeRetriedWhileSentAndSendingAreKept()throws Exception{
+        long user=create("Cancellation test","cancellation@example.invalid","4000000000009501");
+        var now=java.time.LocalDateTime.now(context.getBean(java.time.Clock.class));
+        var s=new SettlementEntities.Statement();s.cardUserId=user;s.yearMonth="2099-02";s.totalAmount=java.math.BigDecimal.ZERO;
+        s.status="ISSUED";s.issuedAt=now;s.dueAt=now.plusDays(7);s.tokenExpiresAt=now.plusDays(7);
+        String token=crypto.token();s.tokenHash=SecretCrypto.digest(token);s.tokenEnc=crypto.encryptText(token);db.save(s);db.flush();
+        var sender=org.mockito.Mockito.mock(org.springframework.mail.javamail.JavaMailSender.class);
+        var provider=(org.springframework.beans.factory.ObjectProvider<org.springframework.mail.javamail.JavaMailSender>)org.mockito.Mockito.mock(org.springframework.beans.factory.ObjectProvider.class);
+        org.mockito.Mockito.when(provider.getIfAvailable()).thenReturn(sender);
+        var links=org.mockito.Mockito.mock(silmu.portal.mail.PublicLinkService.class);
+        var mail=new silmu.portal.mail.SettlementMailService(jdbc,crypto,context.getBean(org.thymeleaf.TemplateEngine.class),provider,context.getBean(java.time.Clock.class),
+            true,"sender@example.invalid","http://test",context,context.getBean(silmu.portal.common.PrivateFiles.class),links);
+        for(int i=0;i<4;i++)mail.enqueue(s.id,"cancellation@example.invalid","KO","ISSUED",token,s.dueAt.toString(),"cancel-test:to:"+i);
+        var ids=jdbc.queryForList("SELECT id FROM mail_log WHERE settlement_id=? ORDER BY id",Long.class,s.id);
+        jdbc.update("UPDATE mail_log SET status='FAILED',retry_count=1 WHERE id=?",ids.get(1));
+        jdbc.update("UPDATE mail_log SET status='SENT',sent_at=? WHERE id=?",now,ids.get(2));
+        jdbc.update("UPDATE mail_log SET status='SENDING',claimed_at=? WHERE id=?",now,ids.get(3));
+        var result=postJson("/api/portal/mail/cancel",Map.of("ids",ids),authorization);
+        assertThat(result.path("cancelled").asInt()).isEqualTo(2);assertThat(result.path("unchanged").asInt()).isEqualTo(2);
+        var history=context.getBean(silmu.portal.mail.MailHistoryService.class);
+        assertThat(history.list("CANCELLED",null,s.id)).hasSize(2).allMatch(d->d.cancelledAt()!=null&&d.canceller()!=null);
+        assertThat(history.list("WAITING",null,s.id)).hasSize(1);
+        assertThat(history.summary().get(s.id).cancelled()).isEqualTo(2);
+        assertThat(jdbc.queryForObject("SELECT status FROM mail_log WHERE id=?",String.class,ids.get(2))).isEqualTo("SENT");
+        assertThat(jdbc.queryForObject("SELECT status FROM mail_log WHERE id=?",String.class,ids.get(3))).isEqualTo("SENDING");
+        mvc.perform(post("/api/portal/mail/history/"+ids.getFirst()+"/retry").header("Authorization",authorization)).andExpect(status().isBadRequest());
+        assertThat(mail.deliver().join()).isZero();org.mockito.Mockito.verifyNoInteractions(sender);
+        assertThat(history.cancel(List.of(ids.getFirst()),actor,"127.0.0.1").cancelled()).isZero();
+        assertThat(statements.detail(s.id).statement().status()).isEqualTo("ISSUED");
+    }
+    @Test void mailCancellationRequiresSendPermissionAndValidSelection()throws Exception{
+        mvc.perform(post("/api/portal/mail/cancel").contentType(MediaType.APPLICATION_JSON).content("{\"ids\":[1]}")).andExpect(status().isUnauthorized());
+        mvc.perform(post("/api/portal/mail/cancel").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content("{\"ids\":[]}")).andExpect(status().isBadRequest());
+        mvc.perform(post("/api/portal/mail/cancel").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content("{\"ids\":[-1]}")).andExpect(status().isBadRequest());
+        jdbc.update("UPDATE admin_user SET role_group_id=(SELECT id FROM role_group WHERE code='VIEWER') WHERE id=?",actor);em.clear();
+        mvc.perform(post("/api/portal/mail/history/1/cancel").header("Authorization",authorization)).andExpect(status().isForbidden());
+    }
     @Test @SuppressWarnings("unchecked") void mailDispatcherSendsActiveOutboxAndPermanentlySkipsInactiveUsers()throws Exception{
         long user=create("Mail dispatch","mail-dispatch@example.invalid","4000000000009401");
         var now=java.time.LocalDateTime.now(context.getBean(java.time.Clock.class));
