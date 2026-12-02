@@ -1,4 +1,4 @@
-# CB portal migration (0.1.8)
+# CB portal migration (0.1.9)
 
 The business services from cb-portal are exposed as JSON APIs. Administration uses
 the existing Silmu JWT and an active `silmu_users` ADMIN. The Next.js repository
@@ -54,6 +54,12 @@ add these settings to its backend environment file before deploying this version
 - `/api/card/*`: separate scoped short-lived card JWTs, PIN change, statement
   editing/submission and contract read acknowledgement/signature. Admin JWTs do
   not replace card authorization; link expiry and current status are checked.
+
+Card statement `/draft` and `/submit` accept `{ version, lines: [...] }` so
+all edited transaction rows can be saved atomically. Submission validates the
+effective category, project and content for every row before applying changes.
+Foreign row IDs, duplicate IDs and stale versions are rejected. Existing
+version-only submissions remain supported for clients with saved rows.
 
 Voucher entry supports the supplied bank withdrawal/deposit XLS layout, up to nine
 allocation lines with individual transaction dates, presets, and account-specific

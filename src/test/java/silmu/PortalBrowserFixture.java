@@ -28,7 +28,8 @@ public final class PortalBrowserFixture {
         try(var wb=new XSSFWorkbook();var stream=Files.newOutputStream(output.resolve("bank-grid.xlsx"))){
             var sheet=wb.createSheet("sheet");var rows=List.of(
                 List.of("No","전체선택    ","거래일시","적요","입금액","출금액","내용","잔액","거래점명","입금인코드","메모","메모"),
-                List.of("1","","2026.10.15 10:39:37","카드","0","12000","Browser Store","1000000"),
+                List.of("1","","2026.10.15 10:39:37","카드","0","10000","Browser Store","1000000"),
+                List.of("4","","2026.10.17 09:00:00","카드","0","2000","Browser Supplies","998000"),
                 List.of("2","","2026.10.16 10:40:20","입금","300","0","Deposit","1000300"),
                 List.of("3","","2026.09.19 02:50:23","이자","353","0","Interest","1000653"),
                 List.of("","합계","합계"),List.of("","합계","합계"));

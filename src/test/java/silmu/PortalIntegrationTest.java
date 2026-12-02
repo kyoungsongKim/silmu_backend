@@ -245,6 +245,37 @@ class PortalIntegrationTest {
         jdbc.update("UPDATE admin_user SET role_group_id=? WHERE id=?",group,actor);em.clear();
         mvc.perform(get("/api/portal/management/admins").header("Authorization",authorization)).andExpect(status().isForbidden());
     }
+    @Test void batchDraftAndSubmissionSaveUnsavedRowsAndRejectStaleOrForeignChanges()throws Exception{
+        long user=create("Batch author","batch-author@example.invalid","4000000000009601");
+        long other=create("Other author","other-author@example.invalid","4000000000009602");
+        db.get(SettlementEntities.Member.class,user).pinChangeRequired=false;db.flush();
+        long mapping=master.mapping(new SettlementForms.MappingForm(null,"Batch CSV",1,"date","merchant","amount","","account","approval","uuuu-MM-dd"),actor,"127.0.0.1");
+        var file=new MockMultipartFile("file","batch.csv","text/csv",("date,merchant,amount,account,approval\n2097-10-15,First,10000,00009601,BATCH1\n2097-10-16,Second,2000,00009601,BATCH2\n2097-10-17,Other,3000,00009602,BATCH3\n").getBytes(StandardCharsets.UTF_8));
+        var preview=mvc.perform(multipart("/api/portal/uploads/preview").file(file).param("mappingId",""+mapping).param("month","2097-10").header("Authorization",authorization)).andExpect(status().isOk()).andReturn();
+        postJson("/api/portal/uploads/confirm",Map.of("ticket",json.readTree(preview.getResponse().getContentAsString()).path("ticket").asText()),authorization);
+        postJson("/api/portal/statements/issue",Map.of("month","2097-10"),authorization);
+        long id=jdbc.queryForObject("SELECT id FROM settlement WHERE card_user_id=?",Long.class,user);
+        long foreign=jdbc.queryForObject("SELECT l.id FROM settlement_line l JOIN settlement s ON s.id=l.settlement_id WHERE s.card_user_id=?",Long.class,other);
+        String card=cardHeader(loginCard(crypto.decryptText(jdbc.queryForObject("SELECT token_enc FROM settlement WHERE id=?",byte[].class,id)),"1234"));
+        if(master.categories(true).isEmpty())master.category(new SettlementForms.CategoryForm("Welfare","Welfare","Welfare","Welfare","TEST"),actor,"127.0.0.1");
+        long category=master.categories(true).getFirst().id(),version=statements.detail(id).statement().version();
+        var ids=statements.detail(id).lines().stream().map(SettlementViews.LineView::id).toList();
+        var first=Map.of("id",ids.get(0),"categoryId",category,"projectName","Batch project","content","First expense");
+        var partial=Map.of("id",ids.get(1),"categoryId",category,"projectName","","content","Second expense");
+        mvc.perform(post("/api/card/submit").header("Authorization",card).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("version",version,"lines",List.of(first,partial))))).andExpect(status().isBadRequest());
+        assertThat(db.get(SettlementEntities.Line.class,ids.get(0)).content).isNull();
+        var saved=postJson("/api/card/draft",Map.of("version",version,"lines",List.of(first,partial)),card);
+        long updated=saved.path("version").asLong();assertThat(updated).isGreaterThan(version);
+        assertThat(statements.detail(id).statement().status()).isEqualTo("DRAFT");
+        mvc.perform(post("/api/card/submit").header("Authorization",card).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("version",version,"lines",List.of(first))))).andExpect(status().isConflict());
+        mvc.perform(post("/api/card/draft").header("Authorization",card).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("version",updated,"lines",List.of(first,first))))).andExpect(status().isBadRequest());
+        mvc.perform(post("/api/card/submit").header("Authorization",card).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("version",updated,"lines",List.of(Map.of("id",foreign,"content","Forbidden")))))).andExpect(status().isForbidden());
+        assertThat(db.get(SettlementEntities.Line.class,foreign).content).isNull();
+        var second=Map.of("id",ids.get(1),"categoryId",category,"projectName","Completed project","content","Submitted without separate draft save");
+        postJson("/api/card/submit",Map.of("version",updated,"lines",List.of(first,second)),card);
+        assertThat(statements.detail(id).statement().status()).isEqualTo("SUBMITTED");
+        assertThat(db.get(SettlementEntities.Line.class,ids.get(1)).content).isEqualTo("Submitted without separate draft save");
+    }
     @Test void realUploadToPinSubmissionApprovalAndWorkbookRetainsAccountMapping()throws Exception{
         long user=create("Card User","card-flow@example.invalid","4000000000000210");
         long mapping=master.mapping(new SettlementForms.MappingForm(null,"Portal CSV",1,"date","merchant","amount","","account","approval","uuuu-MM-dd"),actor,"127.0.0.1");

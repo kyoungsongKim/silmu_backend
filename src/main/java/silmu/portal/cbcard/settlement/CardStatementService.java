@@ -36,12 +36,41 @@ public class CardStatementService {
         s.status="DRAFT";db.increment(s);db.flush();
         audit.event("CARD_USER",user.userId(),"SAVE","settlement_line:"+line.id,ip);return s.version;
     }
-    public void submit(CardSession user,long version,String ip) {
-        var s=own(user,user.statementId(),true);StatementService.version(s,version);
+    private Map<Long,SettlementForms.LineUpdate> changes(Statement s,SettlementForms.StatementForm form,List<Line> lines) {
+        StatementService.version(s,form.version());
         if(!StatementService.editable(s))bad("cb.state");
+        var owned=lines.stream().map(l->l.id).collect(java.util.stream.Collectors.toSet());
+        Map<Long,SettlementForms.LineUpdate> changes=new LinkedHashMap<>();
+        for(var change:Objects.requireNonNullElse(form.lines(),List.<SettlementForms.LineUpdate>of())) {
+            if(!owned.contains(change.id()))throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+            if(changes.putIfAbsent(change.id(),change)!=null)bad("cb.invalid");
+            if(change.categoryId()!=null&&!db.get(Category.class,change.categoryId()).active)bad("cb.categoryInactive");
+        }
+        return changes;
+    }
+    private void apply(List<Line> lines,Map<Long,SettlementForms.LineUpdate> changes,CardSession user,String ip) {
+        for(var line:lines){var c=changes.get(line.id);if(c==null)continue;
+            line.categoryId=c.categoryId();line.projectName=c.projectName();line.content=c.content();
+            line.internalPeople=c.internalPeople();line.externalPeople=c.externalPeople();
+            audit.event("CARD_USER",user.userId(),"SAVE","settlement_line:"+line.id,ip);
+        }
+    }
+    public long draft(CardSession user,SettlementForms.StatementForm form,String ip) {
+        var s=own(user,user.statementId(),true);
         var lines=db.query(Line.class,"from CBLine where settlementId=:id","id",s.id);
-        if(lines.isEmpty()||lines.stream().anyMatch(l->l.categoryId==null||l.projectName==null||l.projectName.isBlank()
-            ||l.content==null||l.content.isBlank()||!db.get(Category.class,l.categoryId).active))bad("cb.incomplete");
+        var changes=changes(s,form,lines);apply(lines,changes,user,ip);
+        s.status="DRAFT";db.increment(s);db.flush();return s.version;
+    }
+    public void submit(CardSession user,SettlementForms.StatementForm form,String ip) {
+        var s=own(user,user.statementId(),true);
+        var lines=db.query(Line.class,"from CBLine where settlementId=:id","id",s.id);
+        var changes=changes(s,form,lines);
+        if(lines.isEmpty())bad("cb.incomplete");
+        for(var line:lines){var c=changes.get(line.id);
+            var category=c==null?line.categoryId:c.categoryId();var project=c==null?line.projectName:c.projectName();var content=c==null?line.content:c.content();
+            if(category==null||project==null||project.isBlank()||content==null||content.isBlank()||!db.get(Category.class,category).active)bad("cb.incomplete");
+        }
+        apply(lines,changes,user,ip);
         s.status="SUBMITTED";s.submittedAt=LocalDateTime.now(clock);s.rejectionReason=null;
         StatementService.markLate(s,s.submittedAt);
         audit.event("CARD_USER",user.userId(),"SUBMIT","settlement:"+s.id,ip);
