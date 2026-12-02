@@ -66,12 +66,16 @@ public class StatementService {
     }
     public Detail detail(long id) {
         var s=db.get(Statement.class,id);
+        Set<Long> cardIds=new HashSet<>();
         var lines=db.query(Line.class,"from CBLine where settlementId=:id order by id","id",id).stream().map(l->{
             var tx=db.get(Tx.class,l.transactionId);
+            if(tx.cardId!=null)cardIds.add(tx.cardId);
             var attachments=db.query(Attachment.class,"from CBAttachment where settlementLineId=:line order by id","line",l.id).stream().map(a->new AttachmentView(a.id,a.fileName)).toList();
             return new LineView(l.id,tx.merchant,tx.txDate,l.adjustedAmount==null?tx.amount:l.adjustedAmount,l.categoryId,l.projectName,l.content,l.internalPeople,l.externalPeople,attachments);
         }).toList();
-        return new Detail(view(s),lines);
+        Long points=cardIds.stream().map(card->db.get(Card.class,card).remainingPoints)
+            .filter(Objects::nonNull).reduce(Long::sum).orElse(null);
+        return new Detail(view(s),lines,points);
     }
     private List<Tx> unlinked(Statement statement) {
         var month=YearMonth.parse(statement.yearMonth);

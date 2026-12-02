@@ -260,6 +260,7 @@ class PortalIntegrationTest {
         if(master.categories(true).isEmpty())master.category(new SettlementForms.CategoryForm("Welfare","Welfare","Welfare","Welfare","TEST"),actor,"127.0.0.1");
         long category=master.categories(true).getFirst().id(),version=statements.detail(id).statement().version();
         var ids=statements.detail(id).lines().stream().map(SettlementViews.LineView::id).toList();
+        assertThat(statements.detail(id).remainingPoints()).isEqualTo(1000L);
         var first=Map.of("id",ids.get(0),"categoryId",category,"projectName","Batch project","content","First expense");
         var partial=Map.of("id",ids.get(1),"categoryId",category,"projectName","","content","Second expense");
         mvc.perform(post("/api/card/submit").header("Authorization",card).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("version",version,"lines",List.of(first,partial))))).andExpect(status().isBadRequest());

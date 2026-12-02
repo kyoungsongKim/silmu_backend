@@ -21,7 +21,7 @@ public final class SettlementViews {
     public record AttachmentView(long id,String name) {}
     public record LineView(long id,String merchant,LocalDate date,BigDecimal amount,Long categoryId,
         String project,String content,String internalPeople,String externalPeople,List<AttachmentView> attachments) {}
-    public record Detail(StatementView statement,List<LineView> lines) {}
+    public record Detail(StatementView statement,List<LineView> lines,Long remainingPoints) {}
     public record ParsedRow(LocalDate date,String merchant,BigDecimal amount,String approval,String cardHash,String accountHash,Long cardId,String dedup,String accountLast4,String memberName) {
         public boolean deposit(){return amount.signum()<0;}
         public BigDecimal displayAmount(){return amount.abs();}
