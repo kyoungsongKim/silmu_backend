@@ -16,8 +16,8 @@ public class RiskDetailRepository {
             (r,n)->new MonthCount(r.getInt(1),r.getInt(2),r.getInt(3),r.getInt(4)),user,year);
     }
     public List<Occurrence> missing(long user,int year,LocalDateTime now) {
-        return jdbc.query("SELECT `year_month`,DATE_FORMAT(due_at,'%Y-%m') FROM settlement WHERE card_user_id=? AND `year_month` BETWEEN ? AND ? AND due_at<? AND submitted_at IS NULL AND status IN ('ISSUED','DRAFT') AND late_waived=FALSE ORDER BY `year_month`",
-            (r,n)->new Occurrence(r.getString(1),r.getString(2),1),user,year+"-01",year+"-12",now);
+        return jdbc.query("SELECT `year_month`,DATE_FORMAT(COALESCE(late_at,due_at),'%Y-%m') FROM settlement WHERE card_user_id=? AND `year_month` BETWEEN ? AND ? AND late_waived=FALSE AND ((is_late=TRUE AND COALESCE(late_at,due_at)<?) OR submitted_at>due_at OR (due_at<? AND submitted_at IS NULL AND status IN ('ISSUED','DRAFT'))) ORDER BY `year_month`",
+            (r,n)->new Occurrence(r.getString(1),r.getString(2),1),user,year+"-01",year+"-12",now,now);
     }
     public void replace(long user,int year,List<MonthCount> months) {
         Long id=jdbc.queryForObject("SELECT id FROM risk_assessment WHERE card_user_id=? AND evaluation_year=?",Long.class,user,year);

@@ -13,7 +13,10 @@ public interface RiskCardUserRepository extends JpaRepository<RiskCardUser, Long
             LEFT JOIN (
                 SELECT card_user_id,COUNT(*) AS missing_count FROM settlement
                 WHERE `year_month` BETWEEN :firstMonth AND :lastMonth
-                  AND due_at < :now AND submitted_at IS NULL AND status IN ('ISSUED','DRAFT') AND late_waived=FALSE
+                  AND late_waived=FALSE AND (
+                    (is_late=TRUE AND COALESCE(late_at,due_at)<:now)
+                    OR submitted_at>due_at
+                    OR (due_at<:now AND submitted_at IS NULL AND status IN ('ISSUED','DRAFT')))
                 GROUP BY card_user_id
             ) s ON s.card_user_id=u.id
             ORDER BY u.name,u.id

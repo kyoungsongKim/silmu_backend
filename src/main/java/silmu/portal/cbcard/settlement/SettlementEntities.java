@@ -19,6 +19,7 @@ public final class SettlementEntities {
         public String name; public String email; public Long businessUnitId; @JdbcTypeCode(SqlTypes.CHAR) public String lang;
         public String pinHash; public boolean pinChangeRequired = true; public int pinFailCount;
         public LocalDateTime lockedUntil; public String status; public long authVersion;
+        public boolean smsFeeEnabled;
         @Column(length=4000) public String additionalEmails = "";
     }
     @Entity(name="CBCard") @Table(name="card") public static class Card extends Row {
@@ -49,8 +50,10 @@ public final class SettlementEntities {
     @Entity(name="CBSettlement") @Table(name="settlement") public static class Statement extends Row {
         public Long cardUserId; @Column(name="`year_month`") @JdbcTypeCode(SqlTypes.CHAR) public String yearMonth;
         @Column(precision=15,scale=0) public BigDecimal totalAmount;
+        @Column(precision=15,scale=0) public BigDecimal smsFeeCas=BigDecimal.ZERO;
         public String status; public LocalDateTime issuedAt; public LocalDateTime dueAt;
-        public LocalDateTime submittedAt; public LocalDateTime approvedAt; public Long approvedBy;
+        public int reissueCount; public LocalDateTime reissuedAt; public String reissueReason;
+        public LocalDateTime submittedAt; public LocalDateTime approvedAt; public Long approvedBy; public LocalDateTime lateAt;
         @JdbcTypeCode(SqlTypes.LONGVARCHAR) public String rejectionReason; public boolean isLate; public boolean lateWaived;
         @JdbcTypeCode(SqlTypes.LONGVARCHAR) public String waiverReason; public Long waivedBy; public LocalDateTime waivedAt;
         @JdbcTypeCode(SqlTypes.CHAR) public String tokenHash; public byte[] tokenEnc; public LocalDateTime tokenExpiresAt;
@@ -58,6 +61,7 @@ public final class SettlementEntities {
     }
     @Entity(name="CBLine") @Table(name="settlement_line") public static class Line extends Row {
         public Long settlementId; public Long transactionId; public Long categoryId;
+        @Column(precision=15,scale=0) public BigDecimal adjustedAmount;
         public String projectName; @JdbcTypeCode(SqlTypes.LONGVARCHAR) public String content; public String internalPeople; public String externalPeople;
     }
     @Entity(name="CBAttachment") @Table(name="settlement_attachment") public static class Attachment extends Row {

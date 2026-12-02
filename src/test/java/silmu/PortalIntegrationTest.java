@@ -40,6 +40,88 @@ class PortalIntegrationTest {
     long create(String name,String email,String card)throws Exception{return postJson("/api/portal/users",member(name,email,card),authorization).path("id").asLong();}
     String loginCard(String token,String pin)throws Exception{return postJson("/api/card/login",Map.of("linkToken",token,"pin",pin),"").path("accessToken").asText();}
     String cardHeader(String token){return "Bearer "+token;}
+    @Test void bankPreviewRemovalRestoreSmsReissueEvidenceAndVoucherImportPersistThroughApis()throws Exception {
+        long user=create("Parity User","parity-flow@example.invalid","4000000000000307");
+        mvc.perform(post("/api/portal/users/"+user+"/sms-fee").header("Authorization",authorization)
+            .contentType(MediaType.APPLICATION_JSON).content("{\"enabled\":true}")).andExpect(status().isOk());
+        long account=master.uploadAccounts().stream().filter(a->a.name().equals("Parity User")).findFirst().orElseThrow().id();
+        long mapping=master.mappings().stream().filter(m->m.format().equals("BANK_GRID")).findFirst().orElseThrow().id();
+        byte[] bytes;
+        try(var workbook=new org.apache.poi.xssf.usermodel.XSSFWorkbook();var output=new java.io.ByteArrayOutputStream()){
+            var sheet=workbook.createSheet("거래내역");
+            String[][] values={{"거래일시","적요","입금액","출금액","내용","잔액"},
+                {"2099.07.10 09:00:00","출금","0","12000","Keep","88000"},
+                {"2099.07.11 09:00:00","출금","0","8000","Remove","80000"},
+                {"2099.07.12 09:00:00","입금","1000","0","Refund","81000"},
+                {"합계","","1000","20000","",""}};
+            for(int i=0;i<values.length;i++){var row=sheet.createRow(i);for(int j=0;j<values[i].length;j++)row.createCell(j).setCellValue(values[i][j]);}
+            workbook.write(output);bytes=output.toByteArray();
+        }
+        var preview=json.readTree(mvc.perform(multipart("/api/portal/uploads/preview")
+            .file(new MockMultipartFile("file","grid_exceldata.xlsx","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",bytes))
+            .param("mappingId",""+mapping).param("accountId",""+account).param("month","2099-07").param("depositMode","NET")
+            .header("Authorization",authorization)).andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));
+        assertThat(preview.path("count").asInt()).isEqualTo(3);
+        String originalTicket=preview.path("ticket").asText();
+        String removeKey=java.util.stream.StreamSupport.stream(preview.path("rows").spliterator(),false)
+            .filter(r->r.path("merchant").asText().equals("Remove")).findFirst().orElseThrow().path("key").asText();
+        preview=postJson("/api/portal/uploads/rows",Map.of("ticket",originalTicket,"keys",List.of(removeKey),"restore",false),authorization);
+        assertThat(preview.path("count").asInt()).isEqualTo(2);assertThat(preview.path("removed").size()).isEqualTo(1);
+        mvc.perform(post("/api/portal/uploads/confirm").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON)
+            .content(json.writeValueAsBytes(Map.of("ticket",originalTicket)))).andExpect(status().isBadRequest());
+        preview=postJson("/api/portal/uploads/rows",Map.of("ticket",preview.path("ticket").asText(),"keys",List.of(removeKey),"restore",true),authorization);
+        assertThat(preview.path("count").asInt()).isEqualTo(3);
+        preview=postJson("/api/portal/uploads/rows",Map.of("ticket",preview.path("ticket").asText(),"keys",List.of(removeKey),"restore",false),authorization);
+        mvc.perform(post("/api/portal/uploads/confirm").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON)
+            .content(json.writeValueAsBytes(Map.of("ticket",preview.path("ticket").asText())))).andExpect(status().isOk());
+        postJson("/api/portal/statements/issue",Map.of("month","2099-07"),authorization);
+        long id=jdbc.queryForObject("SELECT id FROM settlement WHERE card_user_id=?",Long.class,user);
+        assertThat(statements.detail(id).statement().total()).isEqualByComparingTo("11100");
+        assertThat(statements.detail(id).lines()).hasSize(2).noneMatch(l->l.merchant().equals("Remove"));
+        String link=crypto.decryptText(jdbc.queryForObject("SELECT token_enc FROM settlement WHERE id=?",byte[].class,id));
+        String card=postJson("/api/card/pin",Map.of("pin","4321"),cardHeader(loginCard(link,"1234"))).path("accessToken").asText();
+        long category=master.categories(false).getFirst().id();
+        for(var line:statements.detail(id).lines()) {
+            mvc.perform(put("/api/card/lines/"+line.id()).header("Authorization",cardHeader(card)).contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsBytes(Map.of("version",statements.detail(id).statement().version(),"categoryId",category,
+                    "projectName","Persisted project","content","Persisted business purpose")))).andExpect(status().isOk());
+        }
+        long line=statements.detail(id).lines().getFirst().id();
+        mvc.perform(multipart("/api/card/lines/"+line+"/attachments").file(new MockMultipartFile("file","evidence.txt","text/plain","Synthetic evidence".getBytes(StandardCharsets.UTF_8)))
+            .header("Authorization",cardHeader(card))).andExpect(status().isOk());
+        mvc.perform(get("/api/card/statements/"+id).header("Authorization",cardHeader(card))).andExpect(status().isOk())
+            .andExpect(jsonPath("$.lines[0].content").value("Persisted business purpose")).andExpect(jsonPath("$.lines[0].attachments[0].name").value("evidence.txt"));
+        String due=java.time.LocalDateTime.now().plusDays(7).withNano(0).toString();
+        mvc.perform(post("/api/portal/statements/"+id+"/reissue").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON)
+            .content(json.writeValueAsBytes(Map.of("version",statements.detail(id).statement().version(),"reason","Correction test","due",due,"amounts",Map.of(""+line,12500)))))
+            .andExpect(status().isOk());
+        var detail=statements.detail(id);assertThat(detail.statement().total()).isEqualByComparingTo("11600");
+        assertThat(detail.statement().reissueCount()).isEqualTo(1);
+        assertThat(detail.lines().getFirst().content()).isEqualTo("Persisted business purpose");assertThat(detail.lines().getFirst().attachments()).hasSize(1);
+        mvc.perform(get("/api/portal/statements/issued-history").param("statement",""+id).header("Authorization",authorization))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(2));
+        var source=json.readTree(mvc.perform(get("/api/portal/vouchers/settlements").param("accountId",""+account).param("month","2099-07").header("Authorization",authorization))
+            .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));
+        assertThat(source.path("rows").size()).isEqualTo(3);
+        List<Map<String,Object>> selected=new ArrayList<>();
+        for(var row:source.path("rows")){assertThat(row.path("key").asText()).isNotBlank();selected.add(Map.of("key",row.path("key").asText(),"version",row.path("version").asLong(),"accountCode","6000","accountName","Test expense"));}
+        var imported=postJson("/api/portal/vouchers/settlements",Map.of("accountId",account,"month","2099-07","itemsJson",json.writeValueAsString(selected)),authorization);
+        assertThat(imported.path("count").asInt()).isEqualTo(3);
+        mvc.perform(get("/api/portal/vouchers/settlements").param("accountId",""+account).param("month","2099-07").header("Authorization",authorization))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.count").value(0));
+        var ids=jdbc.queryForList("SELECT id FROM quick_voucher WHERE source_settlement_id=?",Long.class,id);
+        var export=mvc.perform(post("/api/portal/vouchers/export").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON)
+            .content(json.writeValueAsBytes(Map.of("ids",ids)))).andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray();
+        try(var workbook=new org.apache.poi.hssf.usermodel.HSSFWorkbook(new java.io.ByteArrayInputStream(export))){assertThat(workbook.getNumberOfSheets()).isPositive();}
+        mvc.perform(get("/api/portal/mail/history").param("statement",""+id).header("Authorization",authorization))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(2)).andExpect(jsonPath("$[0].requestedAt").isNotEmpty());
+    }
+    @Test void operationsDoNotGrantAnUnlinkedJwtAdminBusinessPermissions()throws Exception {
+        jdbc.update("UPDATE admin_user SET status='SUSPENDED' WHERE id=?",actor);em.clear();
+        mvc.perform(get("/api/portal/uploads/accounts").header("Authorization",authorization)).andExpect(status().isForbidden());
+        mvc.perform(get("/api/portal/vouchers/options").header("Authorization",authorization)).andExpect(status().isForbidden());
+        mvc.perform(get("/api/portal/mail/history").header("Authorization",authorization)).andExpect(status().isForbidden());
+    }
     @Test void jwtAndLatestDatabasePermissionsProtectEveryBusinessRequest()throws Exception{
         mvc.perform(get("/api/portal/users")).andExpect(status().isUnauthorized());
         mvc.perform(get("/api/portal/bootstrap").header("Authorization",authorization)).andExpect(status().isOk()).andExpect(jsonPath("$.grants.CB-SET-01").isArray());

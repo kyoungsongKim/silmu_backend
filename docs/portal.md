@@ -1,4 +1,4 @@
-# CB portal migration (0.1.3)
+# CB portal migration (0.1.4)
 
 The business services from cb-portal are exposed as JSON APIs. Administration uses
 the existing Silmu JWT and an active `silmu_users` ADMIN. The Next.js repository
@@ -10,7 +10,7 @@ provides the browser UI; Thymeleaf is used only for email and PDF rendering.
    `CARD_ENCRYPTION_KEY` and `CARD_SEARCH_HASH_KEY` are independent base64-encoded
    32-byte secrets. Keep them stable and backed up: changing them makes existing
    encrypted card/account numbers, attachments, and links unreadable or unmatchable.
-2. Start the backend. Flyway applies new V2–V14 migrations; V1 is unchanged.
+2. Start the backend. Flyway applies V2–V22 migrations; V1 is unchanged.
    Use a dedicated Silmu database, not an existing cb-portal schema.
 3. Create an ADMIN explicitly with the existing `createUser` command if necessary.
 4. Link that exact JWT login to portal permissions explicitly:
@@ -55,10 +55,42 @@ add these settings to its backend environment file before deploying this version
   editing/submission and contract read acknowledgement/signature. Admin JWTs do
   not replace card authorization; link expiry and current status are checked.
 
-The original phase-two voucher/payroll/healthcare placeholders remain placeholders.
+Voucher entry supports the supplied bank withdrawal/deposit XLS layout, up to nine
+allocation lines with individual transaction dates, presets, and account-specific
+statement imports. Payroll and healthcare remain placeholders.
 Accounting workbook configuration is linked from voucher entry. Production data,
 old local databases, Excel imports and credentials are not part of this migration.
 Historical approved statements must be migrated separately with an agreed data map.
+
+## Uploads, reissuance and email history
+
+The bank grid XLSX format accepts the exported timestamp, deposit, withdrawal,
+description and balance columns without an approval number. Select a registered
+account and transaction month. Preview tickets belong to the authenticated actor,
+expire after 30 minutes, and change when rows are removed or restored. Confirmation
+imports only the retained rows. Deposits are shown separately and may be excluded
+or deducted. Duplicate rows and rows in other months are reported.
+
+An enabled SMS option adds 100 CAS to each newly issued/reissued statement.
+Reissuance keeps statement and line IDs, written details and attachments, includes
+new transactions, records revisions, and requires resubmission and approval.
+An overdue statement retains its single missed-deadline occurrence after submission
+or an extended reissuance deadline.
+
+The email outbox runs when SMTP delivery is enabled, independently of automatic
+statement issuance. Requests are immediate queue entries, not future reservations.
+The mail history API shows request, scheduled, next-attempt and sent timestamps
+in Korea time, delivery attempts and retryable failures. Issuance snapshots are
+available at `/api/portal/statements/issued-history`.
+Before delivery, the public backend health route must identify the same database
+instance at `PORTAL_BASE_URL/backend/api/card/health`. Keep the production origin
+and persistent card encryption keys configured; localhost links do not work for
+external recipients. The frontend must be deployed before enabling delivery.
+
+An active JWT ADMIN still needs an explicitly created `admin_user` permission
+link. A 200 response from login followed by 403 from `/api/portal/bootstrap`
+means the business permission link is unavailable; deploying application code
+does not create or reactivate administrator accounts.
 
 ## Verification
 

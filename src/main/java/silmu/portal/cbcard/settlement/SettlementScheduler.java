@@ -14,6 +14,4 @@ public class SettlementScheduler {
     public SettlementScheduler(StatementService statements,SettlementMailService mail,MissingUploadNotifier notifications){this.statements=statements;this.mail=mail;this.notifications=notifications;}
     @Scheduled(cron="0 * * * * *",zone="Asia/Seoul")
     public void settlementTick(){statements.tick();notifications.check();}
-    @Scheduled(fixedDelay=15000)
-    public void mailTick(){mail.deliver();}
 }

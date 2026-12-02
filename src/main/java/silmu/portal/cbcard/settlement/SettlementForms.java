@@ -38,6 +38,9 @@ public final class SettlementForms {
     public record LineForm(@NotNull Long version, Long categoryId, @Size(max=255) String projectName,
             @Size(max=10000) String content, @Size(max=500) String internalPeople,
             @Size(max=500) String externalPeople) {}
+    public record ReissueForm(@NotNull Long version,@NotBlank @Size(max=1000)String reason,
+            @NotNull @org.springframework.format.annotation.DateTimeFormat(iso=org.springframework.format.annotation.DateTimeFormat.ISO.DATE_TIME)java.time.LocalDateTime due,
+            @NotBlank @Size(max=1000000)String amountsJson) {}
     public record CategoryForm(@NotBlank @Size(max=100) String nameKo,
             @NotBlank @Size(max=150) String nameEn, @NotBlank @Size(max=150) String nameVi,
             @NotBlank @Size(max=150) String nameTh, @Size(max=100) String accountCode) {}

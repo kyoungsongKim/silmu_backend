@@ -13,4 +13,5 @@ portal:
     enabled: false
   mail:
     enabled: false
+    verify-links: false
   files: ${java.io.tmpdir}/silmu-portal-tests

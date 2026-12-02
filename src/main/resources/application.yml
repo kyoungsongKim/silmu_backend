@@ -4,6 +4,8 @@ server:
     include-message: never
     include-stacktrace: never
 spring:
+  config:
+    import: optional:file:.env.smtp[.properties]
   application:
     name: silmu_backend
   datasource:
@@ -32,14 +34,16 @@ spring:
     encoding: UTF-8
     fallback-to-system-locale: false
   mail:
-    host: ${SMTP_HOST:}
+    host: ${SMTP_HOST:gwsmtp.ktbizoffice.com}
     port: ${SMTP_PORT:587}
-    username: ${SMTP_USERNAME:}
+    username: ${SMTP_USERNAME:eo612@castis.com}
     password: ${SMTP_PASSWORD:}
     properties:
       mail.smtp.auth: ${SMTP_AUTH:true}
       mail.smtp.starttls.enable: ${SMTP_STARTTLS:true}
+      mail.smtp.starttls.required: ${SMTP_STARTTLS:true}
       mail.smtp.ssl.enable: ${SMTP_SSL:false}
+      mail.smtp.ssl.checkserveridentity: true
       mail.smtp.connectiontimeout: 5000
       mail.smtp.timeout: 5000
       mail.smtp.writetimeout: 5000
@@ -68,4 +72,5 @@ portal:
     enabled: ${PORTAL_SCHEDULER_ENABLED:false}
   mail:
     enabled: ${SMTP_ENABLED:false}
-    from: ${SMTP_FROM:}
+    verify-links: ${SMTP_VERIFY_LINKS:true}
+    from: ${SMTP_FROM:eo612@castis.com}

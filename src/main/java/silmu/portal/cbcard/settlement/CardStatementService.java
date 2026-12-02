@@ -43,7 +43,7 @@ public class CardStatementService {
         if(lines.isEmpty()||lines.stream().anyMatch(l->l.categoryId==null||l.projectName==null||l.projectName.isBlank()
             ||l.content==null||l.content.isBlank()||!db.get(Category.class,l.categoryId).active))bad("cb.incomplete");
         s.status="SUBMITTED";s.submittedAt=LocalDateTime.now(clock);s.rejectionReason=null;
-        if(s.submittedAt.isAfter(s.dueAt))s.isLate=true;
+        StatementService.markLate(s,s.submittedAt);
         audit.event("CARD_USER",user.userId(),"SUBMIT","settlement:"+s.id,ip);
     }
     public void attach(CardSession user,long lineId,String name,byte[] content,String ip) {

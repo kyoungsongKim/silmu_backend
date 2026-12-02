@@ -38,7 +38,28 @@ public class MasterService {
             .filter(u->status==null||status.isBlank()||status.equals(u.status))
             .filter(u->search==null||search.isBlank()||(u.name+" "+u.email).toLowerCase(Locale.ROOT).contains(search.toLowerCase(Locale.ROOT)))
             .map(u->new MemberView(u.id,u.name,u.email,u.businessUnitId,units.get(u.businessUnitId),u.lang,u.status,
-                cards.stream().filter(c->c.cardUserId.equals(u.id)).map(this::cardView).toList(),grades.get(u.id),u.additionalEmails)).toList();
+                cards.stream().filter(c->c.cardUserId.equals(u.id)).map(this::cardView).toList(),grades.get(u.id),u.additionalEmails,u.smsFeeEnabled)).toList();
+    }
+    public List<UploadAccount> uploadAccounts() {
+        Map<Long,Member> users=new HashMap<>();db.query(Member.class,"from CBMember where status='ACTIVE'").forEach(u->users.put(u.id,u));
+        Map<Long,String> units=new HashMap<>();units().forEach(u->units.put(u.id(),u.name()));
+        Set<String> seen=new HashSet<>();List<UploadAccount> result=new ArrayList<>();
+        for(var card:db.query(Card.class,"from CBCard where status='ACTIVE' order by id")) {
+            var user=users.get(card.cardUserId);
+            if(user!=null&&card.accountNoHash!=null&&seen.add(user.id+":"+card.accountNoHash))
+                result.add(new UploadAccount(card.id,user.name,units.get(user.businessUnitId),card.bankName,card.accountNoLast4));
+        }
+        result.sort(Comparator.comparing(UploadAccount::name).thenComparingLong(UploadAccount::id));return result;
+    }
+    public void smsFee(long userId,boolean enabled,long actor,String ip) {
+        var member=db.lock(Member.class,userId);
+        member.smsFeeEnabled=enabled;
+        audit.record(actor,"EDIT","card_user:"+userId+":sms_fee:"+enabled,ip);
+    }
+    public String uploadAccountNumber(long id) {
+        var card=db.get(Card.class,id);var member=db.get(Member.class,card.cardUserId);
+        if(!"ACTIVE".equals(card.status)||!"ACTIVE".equals(member.status))bad("cb.uploadAccountUnavailable");
+        return card.accountNo;
     }
     private CardView cardView(Card c) { return new CardView(c.id,c.cardUserId,c.cardNoLast4,c.bankName,c.accountNoLast4,c.status,c.contractStart,c.contractEnd,c.remainingPoints,c.cardLimit); }
     public MemberForm memberForm(Long id) {
@@ -126,11 +147,15 @@ public class MasterService {
         db.get(Category.class,id).accountCode=code;audit.record(actor,"EDIT","expense_category:"+id,ip);
     }
     public List<MappingView> mappings() {
-        return db.query(Mapping.class,"from CBMapping order by id desc").stream().map(m->new MappingView(m.id,m.name,m.headerRow,m.columnMap)).toList();
+        return db.query(Mapping.class,"from CBMapping order by id desc").stream().map(m->{
+            try { return new MappingView(m.id,m.name,m.headerRow,m.columnMap,json.readTree(m.columnMap).path("format").asText("")); }
+            catch(java.io.IOException ex) { throw new IllegalStateException(ex); }
+        }).sorted(java.util.Comparator.comparing(m->!BankGridFormat.CODE.equals(m.format()))).toList();
     }
     public long mapping(MappingForm f,long actor,String ip) {
         try { java.time.format.DateTimeFormatter.ofPattern(f.dateFormat()); } catch(IllegalArgumentException ex) { bad("cb.mappingInvalid"); }
         var m=f.id()==null?new Mapping():db.get(Mapping.class,f.id());
+        if(m.id!=null && m.columnMap.contains(BankGridFormat.CODE))bad("cb.bankReadOnly");
         m.name=f.name();m.headerRow=f.headerRow();m.active=true;
         Map<String,String> map=new LinkedHashMap<>();
         map.put("date",f.dateColumn());map.put("merchant",f.merchantColumn());map.put("amount",f.amountColumn());

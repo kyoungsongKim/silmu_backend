@@ -69,11 +69,22 @@ public class SettlementExportService {
                 var tx=db.get(Tx.class,line.transactionId);var category=db.get(Category.class,line.categoryId);
                 String account=codes.getOrDefault("category",Map.of()).getOrDefault(""+category.id,"");
                 String unitCode=codes.getOrDefault("unit",Map.of()).getOrDefault(""+unit.id,"");
-                Map<String,Object> row=new LinkedHashMap<>();row.put("date",tx.txDate);row.put("amount",tx.amount);
+                Map<String,Object> row=new LinkedHashMap<>();row.put("date",tx.txDate);row.put("amount",line.adjustedAmount==null?tx.amount:line.adjustedAmount);
                 row.put("merchant",tx.merchant);row.put("project",Objects.toString(line.projectName,""));
                 row.put("content",Objects.toString(line.content,""));row.put("internal",Objects.toString(line.internalPeople,""));row.put("external",Objects.toString(line.externalPeople,""));
                 row.put("description",Objects.toString(line.content,"")+" / "+Objects.toString(line.internalPeople,"")+" / "+Objects.toString(line.externalPeople,""));
                 row.put("category",category.nameKo);row.put("account",account);row.put("unit",unitCode);row.put("user",user.name);rows.add(row);
+            }
+            if(s.smsFeeCas.signum()>0) {
+                var feeCategory=db.query(Category.class,"from CBCategory where nameKo=:name order by id","name","SMS 알림서비스 이용비").getFirst();
+                Map<String,Object> row=new LinkedHashMap<>();
+                row.put("date",java.time.YearMonth.parse(s.yearMonth).atEndOfMonth());row.put("amount",s.smsFeeCas);
+                row.put("merchant",feeCategory.nameKo);row.put("category",feeCategory.nameKo);
+                row.put("content",feeCategory.nameKo+" (100 CAS)");row.put("description",feeCategory.nameKo+" (100 CAS)");
+                row.put("project","");row.put("internal","");row.put("external","");
+                row.put("account",codes.getOrDefault("category",Map.of()).getOrDefault(""+feeCategory.id,Objects.toString(feeCategory.accountCode,"")));
+                row.put("unit",codes.getOrDefault("unit",Map.of()).getOrDefault(""+unit.id,""));row.put("user",user.name);
+                rows.add(row);
             }
         }
         byte[] output=render(template,rows);

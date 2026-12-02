@@ -19,8 +19,10 @@ import org.springframework.web.server.ResponseStatusException;
 public class StatementService {
     private final SettlementRepository db;private final SettingRepository settings;private final SecretCrypto crypto;
     private final SettlementMailService mail;private final AuditService audit;private final Clock clock;
-    public StatementService(SettlementRepository db,SettingRepository settings,SecretCrypto crypto,SettlementMailService mail,AuditService audit,Clock clock) {
+    private final StatementHistoryService histories;
+    public StatementService(SettlementRepository db,SettingRepository settings,SecretCrypto crypto,SettlementMailService mail,AuditService audit,Clock clock,StatementHistoryService histories) {
         this.db=db;this.settings=settings;this.crypto=crypto;this.mail=mail;this.audit=audit;this.clock=clock;
+        this.histories=histories;
     }
     public int issue(String month,Long actor,String ip) {
         YearMonth period;try{period=YearMonth.parse(month);}catch(Exception ex){bad("cb.invalid");return 0;}
@@ -40,12 +42,13 @@ public class StatementService {
             var next=period.plusMonths(1);int day=Math.min(integer("settlement.due_day"),next.lengthOfMonth());
             LocalDateTime due=next.atDay(day).atTime(LocalTime.parse(value("settlement.due_time")));
             var s=new Statement();s.cardUserId=userId;s.yearMonth=month;s.status="ISSUED";
-            s.issuedAt=LocalDateTime.now(clock);s.dueAt=due;s.isLate=s.issuedAt.isAfter(due);
-            s.totalAmount=entry.getValue().stream().map(t->t.amount).reduce(BigDecimal.ZERO,BigDecimal::add);
+            s.issuedAt=LocalDateTime.now(clock);s.dueAt=due;markLate(s,s.issuedAt);
+            s.smsFeeCas=db.get(Member.class,userId).smsFeeEnabled?BigDecimal.valueOf(100):BigDecimal.ZERO;
+            s.totalAmount=entry.getValue().stream().map(t->t.amount).reduce(BigDecimal.ZERO,BigDecimal::add).add(s.smsFeeCas);
             String token=crypto.token();s.tokenHash=SecretCrypto.digest(token);s.tokenEnc=crypto.encryptText(token);
             s.tokenExpiresAt=LocalDateTime.now(clock).plusDays(integer("settlement.link_valid_days"));db.save(s);
             for(var tx:entry.getValue()){var line=new Line();line.settlementId=s.id;line.transactionId=tx.id;db.save(line);}
-            queue(s,"ISSUED","issue:"+s.id);count++;
+            histories.record(s,"INITIAL",actor);queue(s,"ISSUED","issue:"+s.id,actor);count++;
         }
         if(actor!=null||count>0)audit.event(actor==null?"SYSTEM":"ADMIN",actor,"ISSUE","settlement:"+month,ip);return count;
     }
@@ -59,16 +62,59 @@ public class StatementService {
     }
     private StatementView view(Statement s) {
         var user=db.get(Member.class,s.cardUserId);var unit=db.get(Unit.class,user.businessUnitId);
-        return new StatementView(s.id,user.id,user.name,unit.name,s.yearMonth,s.totalAmount,s.status,s.dueAt,s.submittedAt,s.isLate,s.lateWaived,s.rejectionReason,s.version);
+        return new StatementView(s.id,user.id,user.name,unit.name,s.yearMonth,s.totalAmount,s.status,s.dueAt,s.submittedAt,s.isLate,s.lateWaived,s.rejectionReason,s.version,s.smsFeeCas,s.reissueCount,s.reissuedAt,s.reissueReason,s.issuedAt);
     }
     public Detail detail(long id) {
         var s=db.get(Statement.class,id);
         var lines=db.query(Line.class,"from CBLine where settlementId=:id order by id","id",id).stream().map(l->{
             var tx=db.get(Tx.class,l.transactionId);
             var attachments=db.query(Attachment.class,"from CBAttachment where settlementLineId=:line order by id","line",l.id).stream().map(a->new AttachmentView(a.id,a.fileName)).toList();
-            return new LineView(l.id,tx.merchant,tx.txDate,tx.amount,l.categoryId,l.projectName,l.content,l.internalPeople,l.externalPeople,attachments);
+            return new LineView(l.id,tx.merchant,tx.txDate,l.adjustedAmount==null?tx.amount:l.adjustedAmount,l.categoryId,l.projectName,l.content,l.internalPeople,l.externalPeople,attachments);
         }).toList();
         return new Detail(view(s),lines);
+    }
+    private List<Tx> unlinked(Statement statement) {
+        var month=YearMonth.parse(statement.yearMonth);
+        return db.query(Tx.class,"from CBTransaction t where t.txDate>=:start and t.txDate<:end and t.cardId in (select c.id from CBCard c where c.cardUserId=:user and c.status='ACTIVE') and not exists (select l.id from CBLine l where l.transactionId=t.id) order by t.txDate,t.id",
+                "start",month.atDay(1),"end",month.plusMonths(1).atDay(1),"user",statement.cardUserId);
+    }
+    public List<PendingTransaction> pending(long id) {
+        return unlinked(db.get(Statement.class,id)).stream().map(t->new PendingTransaction(t.id,t.txDate,t.merchant,t.amount)).toList();
+    }
+    public LocalDateTime earliestReissueDue() {return LocalDateTime.now(clock).truncatedTo(java.time.temporal.ChronoUnit.MINUTES).plusMinutes(1);}
+    public void reissue(long id,long expectedVersion,String reason,LocalDateTime due,Map<Long,BigDecimal> amounts,long actor,String ip) {
+        if(reason==null||reason.isBlank()||reason.length()>1000||due==null||!due.isAfter(LocalDateTime.now(clock))||due.getYear()>9999||amounts==null||amounts.size()>10000)bad("cb.invalidReissue");
+        settings.lock("settlement.issue_day").orElseThrow();
+        var statement=db.lock(Statement.class,id);version(statement,expectedVersion);
+        var lines=db.query(Line.class,"from CBLine where settlementId=:id order by id","id",id);
+        Map<Long,Line> owned=new HashMap<>();lines.forEach(line->owned.put(line.id,line));
+        for(var entry:amounts.entrySet()) {
+            var line=owned.get(entry.getKey());var amount=entry.getValue();
+            if(line==null||amount==null)bad("cb.invalidReissue");
+            try{amount=amount.setScale(0,java.math.RoundingMode.UNNECESSARY);}catch(ArithmeticException ex){bad("cb.invalidReissue");}
+            if(amount.precision()>15)bad("cb.invalidReissue");
+            var original=db.get(Tx.class,line.transactionId).amount;
+            var before=line.adjustedAmount==null?original:line.adjustedAmount;
+            if(before.compareTo(amount)!=0)audit.record(actor,"EDIT","settlement_line:"+line.id+":amount:"+before+"->"+amount,ip);
+            line.adjustedAmount=amount.compareTo(original)==0?null:amount;
+        }
+        for(var tx:unlinked(statement)) {
+            var line=new Line();line.settlementId=id;line.transactionId=tx.id;db.save(line);lines.add(line);
+        }
+        if(lines.isEmpty())bad("cb.emptyPreview");
+        BigDecimal total=BigDecimal.ZERO;
+        for(var line:lines)total=total.add(line.adjustedAmount==null?db.get(Tx.class,line.transactionId).amount:line.adjustedAmount);
+        var previous=statement.totalAmount;
+        statement.smsFeeCas=db.get(Member.class,statement.cardUserId).smsFeeEnabled?BigDecimal.valueOf(100):BigDecimal.ZERO;
+        statement.totalAmount=total.add(statement.smsFeeCas);
+        if(statement.totalAmount.precision()>15)bad("cb.invalidReissue");
+        if(statement.submittedAt==null&&!"APPROVED".equals(statement.status))markLate(statement,LocalDateTime.now(clock));
+        statement.status="DRAFT";statement.submittedAt=null;
+        statement.approvedAt=null;statement.approvedBy=null;statement.rejectionReason=null;
+        statement.reissueCount++;statement.reissuedAt=LocalDateTime.now(clock);statement.reissueReason=reason.trim();statement.dueAt=due;
+        histories.record(statement,"REISSUE",actor);queue(statement,"ISSUED","reissue:"+id+":"+statement.reissueCount,actor);
+        audit.record(actor,"REISSUE","settlement:"+id+":revision:"+statement.reissueCount+":total:"+previous+"->"+statement.totalAmount+":"+reason.trim().substring(0,Math.min(100,reason.trim().length())),ip);
+        db.flush();
     }
     public void review(long id,long version,boolean approve,String reason,long actor,String ip) {
         var s=db.lock(Statement.class,id);version(s,version);
@@ -76,7 +122,7 @@ public class StatementService {
         if(approve){s.status="APPROVED";s.approvedBy=actor;s.approvedAt=LocalDateTime.now(clock);}
         else {
             if(reason==null||reason.isBlank()||reason.length()>10000)bad("cb.reasonRequired");
-            s.status="DRAFT";s.submittedAt=null;s.rejectionReason=reason;queue(s,"REJECTED","reject:"+s.id+":"+s.version);
+            s.status="DRAFT";s.submittedAt=null;s.rejectionReason=reason;queue(s,"REJECTED","reject:"+s.id+":"+s.version,actor);
         }
         audit.record(actor,approve?"APPROVE":"REJECT","settlement:"+id,ip);
     }
@@ -87,7 +133,7 @@ public class StatementService {
         audit.record(actor,"WAIVE","settlement:"+id,ip);
     }
     public void send(long id,long actor,String ip) {
-        var s=db.lock(Statement.class,id);if(!"ACTIVE".equals(db.get(Member.class,s.cardUserId).status))bad("cb.state");queue(s,"MANUAL","manual:"+s.id+":"+UUID.randomUUID());
+        var s=db.lock(Statement.class,id);if(!"ACTIVE".equals(db.get(Member.class,s.cardUserId).status))bad("cb.state");queue(s,"MANUAL","manual:"+s.id+":"+UUID.randomUUID(),actor);
         audit.record(actor,"SEND","settlement:"+id,ip);
     }
     public void sendBatch(List<Long> ids,long actor,String ip) {
@@ -95,6 +141,9 @@ public class StatementService {
         ids.stream().distinct().sorted().forEach(id->send(id,actor,ip));
     }
     public void queue(Statement s,String type,String deliveryKey) {
+        queue(s,type,deliveryKey,null);
+    }
+    public void queue(Statement s,String type,String deliveryKey,Long actor) {
         var user=db.get(Member.class,s.cardUserId);if(!"ACTIVE".equals(user.status))return;
         if(s.tokenEnc==null||s.tokenExpiresAt.isBefore(LocalDateTime.now(clock))) {
             String token=crypto.token();s.tokenHash=SecretCrypto.digest(token);s.tokenEnc=crypto.encryptText(token);
@@ -102,7 +151,7 @@ public class StatementService {
         }
         for(String recipient:silmu.portal.mail.RecipientEmails.recipients(user.email,user.additionalEmails))
             mail.enqueue(s.id,recipient,user.lang,type,crypto.decryptText(s.tokenEnc),s.dueAt.toString(),
-                recipient.equalsIgnoreCase(user.email)?deliveryKey:deliveryKey+":to:"+SecretCrypto.digest(recipient));
+                recipient.equalsIgnoreCase(user.email)?deliveryKey:deliveryKey+":to:"+SecretCrypto.digest(recipient),actor);
     }
     public void tick() {
         settings.lock("settlement.issue_day").orElseThrow();
@@ -111,7 +160,7 @@ public class StatementService {
             issue(YearMonth.from(now).minusMonths(1).toString(),null,null);
         var reminderDays=Arrays.stream(value("settlement.reminder_days").replace("[","").replace("]","").split(",")).map(String::trim).toList();
         for(var s:db.query(Statement.class,"from CBSettlement where submittedAt is null and status<>'APPROVED'")) {
-            if(now.isAfter(s.dueAt))s.isLate=true;
+            markLate(s,now);
             if(s.dueAt.getYear()==now.getYear()&&s.dueAt.getMonth()==now.getMonth()
                 &&reminderDays.contains(""+now.getDayOfMonth())&&!now.toLocalTime().isBefore(LocalTime.parse(value("settlement.reminder_time"))))
                 queue(s,"REMINDER","reminder:"+s.id+":"+now.toLocalDate());
@@ -121,4 +170,7 @@ public class StatementService {
     public String value(String key) {return settings.findById(key).orElseThrow().getValue();}
     public static void version(Statement s,long version) {if(s.version!=version)throw new ResponseStatusException(HttpStatus.CONFLICT);}
     public static boolean editable(Statement s) {return "ISSUED".equals(s.status)||"DRAFT".equals(s.status);}
+    public static void markLate(Statement s,LocalDateTime at) {
+        if(at.isAfter(s.dueAt)){s.isLate=true;if(s.lateAt==null)s.lateAt=s.dueAt;}
+    }
 }
