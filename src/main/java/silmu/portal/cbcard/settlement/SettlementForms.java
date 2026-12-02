@@ -44,6 +44,7 @@ public final class SettlementForms {
             @Size(max=10000) String content, @Size(max=500) String internalPeople,
             @Size(max=500) String externalPeople) {}
     public record StatementForm(@NotNull Long version, @Size(max=10000) List<@NotNull @Valid LineUpdate> lines) {}
+    public record PointsUsageForm(@NotNull Long version, @NotNull @DecimalMin("0") @Digits(integer=15,fraction=0) java.math.BigDecimal amount) {}
     public record ReissueForm(@NotNull Long version,@NotBlank @Size(max=1000)String reason,
             @NotNull @org.springframework.format.annotation.DateTimeFormat(iso=org.springframework.format.annotation.DateTimeFormat.ISO.DATE_TIME)java.time.LocalDateTime due,
             @NotBlank @Size(max=1000000)String amountsJson) {}

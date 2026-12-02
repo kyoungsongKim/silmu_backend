@@ -75,6 +75,20 @@ public class CardStatementService {
         StatementService.markLate(s,s.submittedAt);
         audit.event("CARD_USER",user.userId(),"SUBMIT","settlement:"+s.id,ip);
     }
+    public void pointsUsage(CardSession user,SettlementForms.PointsUsageForm form,String ip) {
+        var s=own(user,user.statementId(),true);StatementService.version(s,form.version());
+        if(!"SUBMITTED".equals(s.status))bad("cb.state");
+        var amount=form.amount();
+        if(amount==null||amount.signum()<0||amount.scale()>0||amount.precision()>15)bad("cb.pointsUsageInvalid");
+        if(amount.signum()>0){
+            Long points=statements.detail(s.id).remainingPoints();
+            if(points==null)bad("cb.pointsBalanceUnknown");
+            var limit=java.math.BigDecimal.valueOf(Math.max(0,points)).min(s.totalAmount.max(java.math.BigDecimal.ZERO));
+            if(amount.compareTo(limit)>0)bad("cb.pointsUsageInvalid");
+        }
+        var before=s.pointsUsageAmount;s.pointsUsageAmount=amount;
+        audit.event("CARD_USER",user.userId(),"POINTS_USAGE","settlement:"+s.id+":"+before+"->"+amount.toPlainString(),ip);
+    }
     public void attach(CardSession user,long lineId,String name,byte[] content,String ip) {
         var line=db.get(Line.class,lineId);var s=own(user,line.settlementId,true);
         if(s.id!=user.statementId()||!StatementService.editable(s))bad("cb.state");

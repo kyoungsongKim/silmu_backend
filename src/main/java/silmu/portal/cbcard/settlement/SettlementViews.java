@@ -16,7 +16,7 @@ public final class SettlementViews {
     }
     public record MappingView(long id,String name,int headerRow,String columnMap,String format) {}
     public record StatementView(long id,long userId,String name,String unit,String month,BigDecimal total,String status,
-        LocalDateTime due,LocalDateTime submitted,boolean late,boolean waived,String rejection,Long version,BigDecimal smsFeeCas,int reissueCount,LocalDateTime reissuedAt,String reissueReason,LocalDateTime issuedAt) {}
+        LocalDateTime due,LocalDateTime submitted,boolean late,boolean waived,String rejection,Long version,BigDecimal smsFeeCas,int reissueCount,LocalDateTime reissuedAt,String reissueReason,LocalDateTime issuedAt,BigDecimal pointsUsageAmount) {}
     public record PendingTransaction(long id,LocalDate date,String merchant,BigDecimal amount) {}
     public record AttachmentView(long id,String name) {}
     public record LineView(long id,String merchant,LocalDate date,BigDecimal amount,Long categoryId,

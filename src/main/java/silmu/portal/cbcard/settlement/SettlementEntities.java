@@ -51,6 +51,7 @@ public final class SettlementEntities {
         public Long cardUserId; @Column(name="`year_month`") @JdbcTypeCode(SqlTypes.CHAR) public String yearMonth;
         @Column(precision=15,scale=0) public BigDecimal totalAmount;
         @Column(precision=15,scale=0) public BigDecimal smsFeeCas=BigDecimal.ZERO;
+        @Column(precision=15,scale=0) public BigDecimal pointsUsageAmount;
         public String status; public LocalDateTime issuedAt; public LocalDateTime dueAt;
         public int reissueCount; public LocalDateTime reissuedAt; public String reissueReason;
         public LocalDateTime submittedAt; public LocalDateTime approvedAt; public Long approvedBy; public LocalDateTime lateAt;

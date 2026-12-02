@@ -306,6 +306,41 @@ class PortalIntegrationTest {
         assertThat(statements.detail(id).statement().status()).isEqualTo("SUBMITTED");
         assertThat(db.get(SettlementEntities.Line.class,ids.get(1)).content).isEqualTo("Submitted without separate draft save");
     }
+    @Test void pointsUsageIsRecordedAfterSubmissionWithinBalanceAndBillWithoutDebitingCards()throws Exception{
+        long user=create("Points applicant","points-applicant@example.invalid","4000000000009801");
+        db.get(SettlementEntities.Member.class,user).pinChangeRequired=false;db.flush();
+        long mapping=master.mapping(new SettlementForms.MappingForm(null,"Points CSV",1,"date","merchant","amount","","account","approval","uuuu-MM-dd"),actor,"127.0.0.1");
+        var file=new MockMultipartFile("file","points.csv","text/csv","date,merchant,amount,account,approval\n2097-11-15,Points Store,600,00009801,POINTS1\n".getBytes(StandardCharsets.UTF_8));
+        var preview=mvc.perform(multipart("/api/portal/uploads/preview").file(file).param("mappingId",""+mapping).param("month","2097-11").header("Authorization",authorization)).andExpect(status().isOk()).andReturn();
+        postJson("/api/portal/uploads/confirm",Map.of("ticket",json.readTree(preview.getResponse().getContentAsString()).path("ticket").asText()),authorization);
+        postJson("/api/portal/statements/issue",Map.of("month","2097-11"),authorization);
+        long id=jdbc.queryForObject("SELECT id FROM settlement WHERE card_user_id=?",Long.class,user);
+        String card=cardHeader(loginCard(crypto.decryptText(jdbc.queryForObject("SELECT token_enc FROM settlement WHERE id=?",byte[].class,id)),"1234"));
+        if(master.categories(true).isEmpty())master.category(new SettlementForms.CategoryForm("Expense","Expense","Expense","Expense","TEST"),actor,"127.0.0.1");
+        long category=master.categories(true).getFirst().id(),line=statements.detail(id).lines().getFirst().id();
+        mvc.perform(post("/api/card/points-usage").header("Authorization",card).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("version",statements.detail(id).statement().version(),"amount",100)))).andExpect(status().isBadRequest());
+        postJson("/api/card/submit",Map.of("version",statements.detail(id).statement().version(),"lines",List.of(Map.of("id",line,"categoryId",category,"projectName","Points project","content","Business expense"))),card);
+        assertThat(statements.detail(id).statement().pointsUsageAmount()).isNull();
+        long version=statements.detail(id).statement().version();
+        for(var invalid:List.of(-1,1.5,601))mvc.perform(post("/api/card/points-usage").header("Authorization",card).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("version",version,"amount",invalid)))).andExpect(status().isBadRequest());
+        mvc.perform(post("/api/card/points-usage").contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("version",version,"amount",100)))).andExpect(status().isUnauthorized());
+        postJson("/api/card/points-usage",Map.of("version",version,"amount",600),card);
+        var registered=db.query(SettlementEntities.Card.class,"from CBCard where cardUserId=:user","user",user).getFirst();
+        assertThat(registered.remainingPoints).isEqualTo(1000L);
+        assertThat(statements.detail(id).statement().pointsUsageAmount()).isEqualByComparingTo("600");
+        mvc.perform(get("/api/portal/statements").header("Authorization",authorization)).andExpect(status().isOk()).andExpect(jsonPath("$[?(@.id=="+id+")].pointsUsageAmount").value(org.hamcrest.Matchers.hasItem(600)));
+        mvc.perform(post("/api/card/points-usage").header("Authorization",card).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("version",version,"amount",100)))).andExpect(status().isConflict());
+        registered.remainingPoints=400L;db.flush();
+        mvc.perform(post("/api/card/points-usage").header("Authorization",card).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("version",statements.detail(id).statement().version(),"amount",401)))).andExpect(status().isBadRequest());
+        postJson("/api/card/points-usage",Map.of("version",statements.detail(id).statement().version(),"amount",400),card);
+        assertThat(registered.remainingPoints).isEqualTo(400L);
+        registered.remainingPoints=null;db.flush();
+        mvc.perform(post("/api/card/points-usage").header("Authorization",card).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("version",statements.detail(id).statement().version(),"amount",1)))).andExpect(status().isBadRequest());
+        postJson("/api/card/points-usage",Map.of("version",statements.detail(id).statement().version(),"amount",0),card);
+        assertThat(statements.detail(id).statement().pointsUsageAmount()).isEqualByComparingTo("0");
+        postJson("/api/portal/statements/"+id+"/review",Map.of("version",statements.detail(id).statement().version(),"approve",true),authorization);
+        mvc.perform(post("/api/card/points-usage").header("Authorization",card).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("version",statements.detail(id).statement().version(),"amount",0)))).andExpect(status().isBadRequest());
+    }
     @Test void realUploadToPinSubmissionApprovalAndWorkbookRetainsAccountMapping()throws Exception{
         long user=create("Card User","card-flow@example.invalid","4000000000000210");
         long mapping=master.mapping(new SettlementForms.MappingForm(null,"Portal CSV",1,"date","merchant","amount","","account","approval","uuuu-MM-dd"),actor,"127.0.0.1");

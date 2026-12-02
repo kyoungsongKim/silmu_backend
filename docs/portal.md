@@ -1,4 +1,4 @@
-# CB portal migration (0.1.11)
+# CB portal migration (0.1.12)
 
 The business services from cb-portal are exposed as JSON APIs. Administration uses
 the existing Silmu JWT and an active `silmu_users` ADMIN. The Next.js repository
@@ -60,6 +60,11 @@ all edited transaction rows can be saved atomically. Submission validates the
 effective category, project and content for every row before applying changes.
 Foreign row IDs, duplicate IDs and stale versions are rejected. Existing
 version-only submissions remain supported for clients with saved rows.
+After submission, card users post `{ version, amount }` to `/api/card/points-usage`.
+Null means unanswered, zero means no points requested. Positive whole amounts
+cannot exceed either registered remaining points or the statement total (1:1).
+The request is editable while SUBMITTED, uses the current version, and records an
+audit event. It does not debit card balances or alter the statement total.
 Statement details expose the current registered remaining points for the cards
 included in their transactions, counting each card once; unknown values stay null.
 

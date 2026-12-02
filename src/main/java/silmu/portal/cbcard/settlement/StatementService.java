@@ -62,7 +62,7 @@ public class StatementService {
     }
     private StatementView view(Statement s) {
         var user=db.get(Member.class,s.cardUserId);var unit=db.get(Unit.class,user.businessUnitId);
-        return new StatementView(s.id,user.id,user.name,unit.name,s.yearMonth,s.totalAmount,s.status,s.dueAt,s.submittedAt,s.isLate,s.lateWaived,s.rejectionReason,s.version,s.smsFeeCas,s.reissueCount,s.reissuedAt,s.reissueReason,s.issuedAt);
+        return new StatementView(s.id,user.id,user.name,unit.name,s.yearMonth,s.totalAmount,s.status,s.dueAt,s.submittedAt,s.isLate,s.lateWaived,s.rejectionReason,s.version,s.smsFeeCas,s.reissueCount,s.reissuedAt,s.reissueReason,s.issuedAt,s.pointsUsageAmount);
     }
     public Detail detail(long id) {
         var s=db.get(Statement.class,id);
