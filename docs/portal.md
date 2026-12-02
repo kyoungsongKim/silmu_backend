@@ -1,4 +1,4 @@
-# CB portal migration (0.1.10)
+# CB portal migration (0.1.11)
 
 The business services from cb-portal are exposed as JSON APIs. Administration uses
 the existing Silmu JWT and an active `silmu_users` ADMIN. The Next.js repository
@@ -91,6 +91,10 @@ SMTP connections allow 15 seconds to connect and 30 seconds for responses/writes
 Application health checks the database without opening SMTP sessions. Mail-server
 delivery failures remain visible in recipient history and attempts; an external
 mail outage can delay the outbox without taking portal health down.
+Statement subjects support `{{month}}` (transaction YYYY-MM) and `{{unit}}`.
+Bodies also support `{{link}}` and `{{due}}` (Korea date/time). Custom text is
+HTML-escaped and preserves line breaks, with explicit clickable link placeholders.
+Link/deadline footers are retained when the custom body omits their placeholders.
 The mail history API shows request, scheduled, next-attempt and sent timestamps
 in Korea time, delivery attempts and retryable failures. Issuance snapshots are
 available at `/api/portal/statements/issued-history`.

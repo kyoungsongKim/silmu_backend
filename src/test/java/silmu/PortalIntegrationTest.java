@@ -78,6 +78,35 @@ class PortalIntegrationTest {
         jdbc.update("UPDATE admin_user SET role_group_id=(SELECT id FROM role_group WHERE code='VIEWER') WHERE id=?",actor);em.clear();
         mvc.perform(post("/api/portal/mail/history/1/cancel").header("Authorization",authorization)).andExpect(status().isForbidden());
     }
+    @Test void mailTemplateRendersStatementFieldsLineBreaksAndClickableLinksWithoutHtmlInjection()throws Exception{
+        long user=create("Template recipient","template-recipient@example.invalid","4000000000009701");
+        var member=db.get(SettlementEntities.Member.class,user);
+        db.get(SettlementEntities.Unit.class,member.businessUnitId).name="Mail <Unit> & Team";
+        var due=java.time.LocalDateTime.of(2099,4,10,18,30);
+        var statement=new SettlementEntities.Statement();statement.cardUserId=user;statement.yearMonth="2099-03";statement.totalAmount=java.math.BigDecimal.ZERO;
+        statement.status="ISSUED";statement.issuedAt=due.minusDays(9);statement.dueAt=due;statement.tokenExpiresAt=due.plusDays(7);
+        String token=crypto.token();statement.tokenHash=SecretCrypto.digest(token);statement.tokenEnc=crypto.encryptText(token);db.save(statement);db.flush();
+        String subject="[Test bank] Statement (month: {{month}}, unit: {{unit}})";
+        String body="Hello\n\nMonth: {{month}}\nUnit: {{unit}}\nLink: {{link}}\n\nDue: {{due}}\nThanks.";
+        mvc.perform(put("/api/portal/settings/mail").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON)
+            .content(json.writeValueAsBytes(Map.of("type","ISSUED","lang","KO","subject",subject,"body",body)))).andExpect(status().isOk());
+        var service=context.getBean(silmu.portal.mail.SettlementMailService.class);
+        service.enqueue(statement.id,"template-recipient@example.invalid","KO","ISSUED",token,due.toString(),"template-render");
+        var mail=jdbc.queryForMap("SELECT subject,body_enc FROM mail_log WHERE delivery_key='template-render'");
+        assertThat(mail.get("subject")).isEqualTo("[Test bank] Statement (month: 2099-03, unit: Mail <Unit> & Team)");
+        String html=crypto.decryptText((byte[])mail.get("body_enc"));
+        assertThat(html).contains("Month: 2099-03","Mail &lt;Unit&gt; &amp; Team","Due: 2099-04-10 18:30 KST")
+            .contains("href=\"http://localhost:8084/u/"+token+"\"").doesNotContain("{{","<Unit>","4000000000009701");
+        assertThat(java.util.regex.Pattern.compile("<br\\s*/?>").matcher(html).results().count()).isEqualTo(8);
+        mvc.perform(put("/api/portal/settings/mail").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON)
+            .content(json.writeValueAsBytes(Map.of("type","MANUAL","lang","KO","subject","Short template","body","Saved without link or deadline placeholders")))).andExpect(status().isOk());
+        service.enqueue(statement.id,"template-recipient@example.invalid","KO","MANUAL",token,due.toString(),"template-fallback");
+        String fallback=crypto.decryptText(jdbc.queryForObject("SELECT body_enc FROM mail_log WHERE delivery_key='template-fallback'",byte[].class));
+        assertThat(fallback).contains("Saved without link or deadline placeholders","href=\"http://localhost:8084/u/"+token+"\"","2099-04-10 18:30");
+        service.enqueue(statement.id,"template-recipient@example.invalid","EN","ISSUED",token,due.toString(),"template-english");
+        String english=crypto.decryptText(jdbc.queryForObject("SELECT body_enc FROM mail_log WHERE delivery_key='template-english'",byte[].class));
+        assertThat(english).contains(context.getMessage("st.open",null,Locale.ENGLISH),"href=\"http://localhost:8084/u/"+token+"\"");
+    }
     @Test @SuppressWarnings("unchecked") void mailDispatcherSendsActiveOutboxAndPermanentlySkipsInactiveUsers()throws Exception{
         long user=create("Mail dispatch","mail-dispatch@example.invalid","4000000000009401");
         var now=java.time.LocalDateTime.now(context.getBean(java.time.Clock.class));

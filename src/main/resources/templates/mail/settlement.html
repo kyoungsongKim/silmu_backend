@@ -1,8 +1,9 @@
 <!doctype html><html xmlns:th="http://www.thymeleaf.org" th:lang="${#locale.language}"><body>
-<table role="presentation" style="max-width:600px;margin:auto;font-family:sans-serif"><tr><td>
-<h1 th:text="#{c.brand}"></h1><p th:text="#{st.mailNotice}"></p>
-<p th:if="${!#strings.isEmpty(body)}" th:text="${body}"></p>
-<p><span th:text="#{st.due}"></span>: <b th:text="${due}"></b> KST</p>
-<p><a th:href="${link}" th:text="#{st.open}"></a></p>
-<p th:text="#{st.mailSecurity}"></p>
+<table role="presentation" style="width:100%;max-width:680px;margin:auto;font-family:'Malgun Gothic',Arial,sans-serif;font-size:14px;line-height:1.7;color:#222"><tr><td>
+<h1 th:if="${#strings.isEmpty(body)}" th:text="#{c.brand}"></h1>
+<p th:if="${#strings.isEmpty(body)}" th:text="#{st.mailNotice}"></p>
+<div th:if="${!#strings.isEmpty(body)}"><th:block th:each="line : ${bodyLines}"><th:block th:each="part, position : ${line}"><span th:text="${part}"></span><a th:if="${!position.last}" th:href="${link}" th:text="${link}"></a></th:block><br></th:block></div>
+<p th:if="${!bodyHasDue}"><span th:text="#{st.due}"></span>: <b th:text="${due}"></b> KST</p>
+<p th:if="${!bodyHasLink}"><a th:href="${link}" th:text="#{st.open}"></a></p>
+<p th:if="${#strings.isEmpty(body)}" th:text="#{st.mailSecurity}"></p>
 </td></tr></table></body></html>

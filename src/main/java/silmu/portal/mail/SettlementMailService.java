@@ -53,13 +53,20 @@ public class SettlementMailService {
         String bodyText="";
         var custom=jdbc.queryForList("SELECT subject,body FROM mail_template WHERE type=? AND lang=?",type,language);
         if(!custom.isEmpty()) {subject=(String)custom.getFirst().get("subject");bodyText=(String)custom.getFirst().get("body");}
+        var statement=jdbc.queryForMap("SELECT s.year_month,b.name unit_name FROM settlement s JOIN card_user u ON u.id=s.card_user_id JOIN business_unit b ON b.id=u.business_unit_id WHERE s.id=?",settlementId);
+        String month=(String)statement.get("year_month"),unit=(String)statement.get("unit_name");
+        subject=subject.replace("{{month}}",month).replace("{{unit}}",unit).replaceAll("[\\r\\n]"," ");
+        String dueLabel=LocalDateTime.parse(due).format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"));
+        boolean bodyHasLink=bodyText.contains("{{link}}"),bodyHasDue=bodyText.contains("{{due}}");
+        bodyText=bodyText.replace("{{month}}",month).replace("{{unit}}",unit).replace("{{due}}",dueLabel+" KST");
+        var bodyLines=bodyText.lines().map(line->Arrays.asList(line.split(java.util.regex.Pattern.quote("{{link}}"),-1))).toList();
         if("REMINDER".equals(type)) {
             long days=java.time.temporal.ChronoUnit.DAYS.between(LocalDate.now(clock),LocalDateTime.parse(due).toLocalDate());
             subject="[D"+(days==0?"-day":days>0?"-"+days:"+"+(-days))+"] "+subject;
         }
-        // Only link/due placeholders are supported; no amount/card fields are exposed to mail templates.
-        bodyText=bodyText.replace("{{due}}",due).replace("{{link}}",link);
-        var context=new Context(locale,Map.of("link",link,"due",due,"body",bodyText));
+        // Template values exclude amounts, card numbers and PINs. HTML text remains escaped.
+        var context=new Context(locale,Map.of("link",link,"due",dueLabel,"body",bodyText,
+            "bodyLines",bodyLines,"bodyHasLink",bodyHasLink,"bodyHasDue",bodyHasDue));
         byte[] body=crypto.encryptText(templates.process("mail/settlement",context));
         var now=LocalDateTime.now(clock);
         jdbc.update("INSERT INTO mail_log(type,to_email,subject,status,retry_count,delivery_key,settlement_id,body_enc,next_attempt_at,request_key,scheduled_at,created_at,requested_by) VALUES (?,?,?,'PENDING',0,?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE id=id",
