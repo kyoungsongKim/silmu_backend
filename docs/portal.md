@@ -1,4 +1,4 @@
-# CB portal migration (0.1.4)
+# CB portal migration (0.1.8)
 
 The business services from cb-portal are exposed as JSON APIs. Administration uses
 the existing Silmu JWT and an active `silmu_users` ADMIN. The Next.js repository
@@ -79,6 +79,10 @@ or an extended reissuance deadline.
 
 The email outbox runs when SMTP delivery is enabled, independently of automatic
 statement issuance. Requests are immediate queue entries, not future reservations.
+SMTP connections allow 15 seconds to connect and 30 seconds for responses/writes.
+Application health checks the database without opening SMTP sessions. Mail-server
+delivery failures remain visible in recipient history and attempts; an external
+mail outage can delay the outbox without taking portal health down.
 The mail history API shows request, scheduled, next-attempt and sent timestamps
 in Korea time, delivery attempts and retryable failures. Issuance snapshots are
 available at `/api/portal/statements/issued-history`.

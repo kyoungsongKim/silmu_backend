@@ -44,13 +44,13 @@ spring:
       mail.smtp.starttls.required: ${SMTP_STARTTLS:true}
       mail.smtp.ssl.enable: ${SMTP_SSL:false}
       mail.smtp.ssl.checkserveridentity: true
-      mail.smtp.connectiontimeout: 5000
-      mail.smtp.timeout: 5000
-      mail.smtp.writetimeout: 5000
+      mail.smtp.connectiontimeout: 15000
+      mail.smtp.timeout: 30000
+      mail.smtp.writetimeout: 30000
 management:
   health:
     mail:
-      enabled: ${SMTP_ENABLED:false}
+      enabled: false
   endpoints:
     web:
       exposure:
