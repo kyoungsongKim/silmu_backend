@@ -5,7 +5,7 @@ plugins {
 }
 
 group = 'net.silmu'
-version = '0.1.13'
+version = '0.1.14'
 
 java {
     toolchain { languageVersion = JavaLanguageVersion.of(21) }

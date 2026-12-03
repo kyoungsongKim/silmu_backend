@@ -80,6 +80,7 @@ public class CardPinService {
         return new CardSession(user.id,ticket.statementId(),user.authVersion,SecretCrypto.digest(token),ticket.contractId());
     }
     public CardSession change(CardSession access,String pin,String ip) {
+        if(!access.pinVerified())throw new ResponseStatusException(HttpStatus.FORBIDDEN);
         if(pin==null||!pin.matches("[0-9]{4}"))bad("cb.pinInvalid");
         var user=db.lock(Member.class,access.userId());
         if(user.authVersion!=access.authVersion())throw new ResponseStatusException(HttpStatus.FORBIDDEN);
@@ -87,5 +88,12 @@ public class CardPinService {
         user.pinHash=passwords.encode(pin);user.pinEnc=crypto.encryptText(pin);user.pinChangeRequired=false;user.authVersion++;
         audit.event("CARD_USER",user.id,"PIN_CHANGE","card_user:"+user.id,ip);
         return new CardSession(user.id,access.statementId(),user.authVersion,access.tokenHash(),access.contractId());
+    }
+    public CardSession openLink(String token,String ip) {
+        if(token==null||!token.matches("[A-Za-z0-9_-]{43}"))throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        var ticket=ticket(token);
+        if(ticket.contractId()!=null||ticket.statementId()==0)throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        audit.event("CARD_USER",ticket.userId(),"LINK_SUCCESS","settlement:"+ticket.statementId(),ip);
+        return new CardSession(ticket.userId(),ticket.statementId(),ticket.authVersion(),SecretCrypto.digest(token),null,false);
     }
 }

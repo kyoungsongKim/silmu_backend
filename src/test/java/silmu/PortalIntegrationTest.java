@@ -41,6 +41,35 @@ class PortalIntegrationTest {
     long create(String name,String email,String card)throws Exception{return postJson("/api/portal/users",member(name,email,card),authorization).path("id").asLong();}
     String loginCard(String token,String pin)throws Exception{return postJson("/api/card/login",Map.of("linkToken",token,"pin",pin),"").path("accessToken").asText();}
     String cardHeader(String token){return "Bearer "+token;}
+    @Test void statementLinkSkipsPinButKeepsOwnershipExpiryActiveAccountAndPinResetBoundaries()throws Exception{
+        long user=create("Link only","link-only@example.invalid","4000000000009701");
+        long other=create("Other link","other-link@example.invalid","4000000000009702");
+        var now=java.time.LocalDateTime.now(context.getBean(java.time.Clock.class));
+        var records=new ArrayList<SettlementEntities.Statement>();
+        for(long id:List.of(user,other)){
+            var s=new SettlementEntities.Statement();s.cardUserId=id;s.yearMonth="2099-03";s.totalAmount=java.math.BigDecimal.ZERO;s.status="ISSUED";
+            s.issuedAt=now;s.dueAt=now.plusDays(7);s.tokenExpiresAt=now.plusDays(7);
+            String value=crypto.token();s.tokenHash=SecretCrypto.digest(value);s.tokenEnc=crypto.encryptText(value);db.save(s);records.add(s);
+        }
+        db.flush();var statement=records.getFirst();String link=crypto.decryptText(statement.tokenEnc);
+        var login=postJson("/api/card/link",Map.of("linkToken",link),"");
+        assertThat(login.path("pinVerified").asBoolean()).isFalse();assertThat(login.path("account").asBoolean()).isFalse();
+        String header=cardHeader(login.path("accessToken").asText());
+        mvc.perform(get("/api/card/statements/"+statement.id).header("Authorization",header)).andExpect(status().isOk());
+        mvc.perform(get("/api/card/statements").header("Authorization",header)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1));
+        mvc.perform(get("/api/card/statements/"+records.get(1).id).header("Authorization",header)).andExpect(status().isForbidden());
+        mvc.perform(post("/api/card/pin").header("Authorization",header).contentType(MediaType.APPLICATION_JSON).content("{\"pin\":\"9876\"}")).andExpect(status().isForbidden());
+        var reopened=postJson("/api/card/statements/"+statement.id+"/open",Map.of(),header);
+        assertThat(reopened.path("pinVerified").asBoolean()).isFalse();
+        mvc.perform(post("/api/card/pin").header("Authorization",cardHeader(reopened.path("accessToken").asText())).contentType(MediaType.APPLICATION_JSON).content("{\"pin\":\"9876\"}")).andExpect(status().isForbidden());
+        mvc.perform(post("/api/card/link").contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("linkToken",crypto.token())))).andExpect(status().isForbidden());
+        mvc.perform(post("/api/card/link").contentType(MediaType.APPLICATION_JSON).content("{\"linkToken\":\"invalid\"}")).andExpect(status().isForbidden());
+        statement.tokenExpiresAt=now.minusSeconds(1);db.flush();
+        mvc.perform(post("/api/card/link").contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("linkToken",link)))).andExpect(status().isForbidden());
+        mvc.perform(get("/api/card/statements/"+statement.id).header("Authorization",header)).andExpect(status().isUnauthorized());
+        statement.tokenExpiresAt=now.plusDays(1);db.get(SettlementEntities.Member.class,user).status="CLOSED";db.flush();
+        mvc.perform(post("/api/card/link").contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("linkToken",link)))).andExpect(status().isForbidden());
+    }
     @Test void adminPinViewResetAndOptionalSelfChangeAreEncryptedAuditedAndRevokeSessions()throws Exception{
         long user=create("PIN management","pin-management@example.invalid","4000000000000123");
         String path="/api/portal/users/"+user+"/pin";
@@ -184,6 +213,8 @@ class PortalIntegrationTest {
         var response=postJson("/api/portal/users/migrate",request,authorization);
         long id=response.get(0).path("userId").asLong();
         assertThat(passwords.matches("4321",jdbc.queryForObject("SELECT pin_hash FROM card_user WHERE id=?",String.class,id))).isTrue();
+        assertThat(jdbc.queryForObject("SELECT pin_enc FROM card_user WHERE id=?",byte[].class,id)).isNull();
+        assertThat(master.memberPin(id,actor,"127.0.0.1").pin()).isNull();
         assertThat(jdbc.queryForObject("SELECT YEAR(created_at) FROM card_user WHERE id=?",Integer.class,id)).isEqualTo(2025);
         var member=master.members(null,null,null).stream().filter(m->m.id()==id).findFirst().orElseThrow();
         assertThat(member.smsFeeEnabled()).isTrue();assertThat(member.additionalEmails()).isEqualTo("copy@example.invalid");
@@ -323,7 +354,7 @@ class PortalIntegrationTest {
         postJson("/api/portal/statements/issue",Map.of("month","2097-10"),authorization);
         long id=jdbc.queryForObject("SELECT id FROM settlement WHERE card_user_id=?",Long.class,user);
         long foreign=jdbc.queryForObject("SELECT l.id FROM settlement_line l JOIN settlement s ON s.id=l.settlement_id WHERE s.card_user_id=?",Long.class,other);
-        String card=cardHeader(loginCard(crypto.decryptText(jdbc.queryForObject("SELECT token_enc FROM settlement WHERE id=?",byte[].class,id)),"1234"));
+        String card=cardHeader(postJson("/api/card/link",Map.of("linkToken",crypto.decryptText(jdbc.queryForObject("SELECT token_enc FROM settlement WHERE id=?",byte[].class,id))),"").path("accessToken").asText());
         if(master.categories(true).isEmpty())master.category(new SettlementForms.CategoryForm("Welfare","Welfare","Welfare","Welfare","TEST"),actor,"127.0.0.1");
         long category=master.categories(true).getFirst().id(),version=statements.detail(id).statement().version();
         var ids=statements.detail(id).lines().stream().map(SettlementViews.LineView::id).toList();
@@ -412,6 +443,7 @@ class PortalIntegrationTest {
         long id=contracts.saveDraft(new ContractForms.DraftForm(null,null,template,List.of(user),java.time.LocalDate.of(2027,1,1),java.time.LocalDate.of(2027,12,31),5000L,"Business only","Test only",null,null,null,null),actor,"127.0.0.1").getFirst();
         contracts.send(id,contracts.get(id).getVersion(),null,actor,"127.0.0.1");
         String token=crypto.decryptText(jdbc.queryForObject("SELECT token_enc FROM contract WHERE id=?",byte[].class,id));String card=loginCard(token,"1234");
+        mvc.perform(post("/api/card/link").contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("linkToken",token)))).andExpect(status().isForbidden());
         var view=mvc.perform(get("/api/card/contract").header("Authorization",cardHeader(card))).andExpect(status().isOk()).andReturn();String hash=json.readTree(view.getResponse().getContentAsString(StandardCharsets.UTF_8)).path("documentHash").asText();
         var sign=Map.of("documentHash",hash,"consent",true,"typedName","Contract User");
         mvc.perform(post("/api/card/contract/sign").header("Authorization",cardHeader(card)).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(sign))).andExpect(status().isBadRequest());

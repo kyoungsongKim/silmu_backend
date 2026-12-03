@@ -15,16 +15,18 @@ public class CardApiController {
     private final CardApiTokens tokens;private final CardPinService pins;private final CardStatementService cards;private final StatementService statements;private final MasterService master;private final ContractWorkflowService contracts;private final CardApiScope scopes;
     public CardApiController(CardApiTokens tokens,CardPinService pins,CardStatementService cards,StatementService statements,MasterService master,ContractWorkflowService contracts,CardApiScope scopes){this.tokens=tokens;this.pins=pins;this.cards=cards;this.statements=statements;this.master=master;this.contracts=contracts;this.scopes=scopes;}
     public record Login(String email,String name,String pin,String linkToken){}
-    public record Auth(String accessToken,boolean changeRequired,String language,long statementId,Long contractId,boolean account){}
+    public record Auth(String accessToken,boolean changeRequired,String language,long statementId,Long contractId,boolean account,boolean pinVerified){}
+    public record Link(String linkToken){}
     public record Pin(String pin){}
     public record CardContract(long id,String status,int year,Long version){}
-    private Auth auth(CardSession s,String read){var t=pins.accountTicket(s.userId());return new Auth(tokens.issue(s,read),false,t.language(),s.statementId(),s.contractId(),s.tokenHash().isEmpty());}
+    private Auth auth(CardSession s,String read){var t=pins.accountTicket(s.userId());return new Auth(tokens.issue(s,read),false,t.language(),s.statementId(),s.contractId(),s.tokenHash().isEmpty(),s.pinVerified());}
     private CardSession access(HttpServletRequest r){return tokens.verify(r.getHeader("Authorization")).session();}
     private void statementScope(CardSession s,long id){if(s.contractId()!=null||(!s.tokenHash().isEmpty()&&s.statementId()!=id))throw new ResponseStatusException(HttpStatus.FORBIDDEN);}
     @PostMapping("/login") public Auth login(@RequestBody Login f,HttpServletRequest r){CardSession s=f.linkToken()!=null&&!f.linkToken().isBlank()?pins.authenticate(f.linkToken(),f.pin(),r.getRemoteAddr()):pins.authenticateAccount(f.email(),f.name(),f.pin(),r.getRemoteAddr());if(s==null)throw new ResponseStatusException(HttpStatus.UNAUTHORIZED,"st.pinFailed");return auth(s,null);}
+    @PostMapping("/link") public Auth link(@RequestBody Link f,HttpServletRequest r){return auth(pins.openLink(f.linkToken(),r.getRemoteAddr()),null);}
     @PostMapping("/pin") public Auth pin(@RequestBody Pin f,HttpServletRequest r){var s=tokens.verify(r.getHeader("Authorization")).session();return auth(pins.change(s,f.pin(),r.getRemoteAddr()),null);}
     @GetMapping("/statements") public List<SettlementViews.StatementView> statements(HttpServletRequest r){var s=access(r);if(s.contractId()!=null)throw new ResponseStatusException(HttpStatus.FORBIDDEN);return statements.history(s.userId()).stream().filter(item->s.tokenHash().isEmpty()||item.id()==s.statementId()).toList();}
-    @PostMapping("/statements/{id}/open") public Auth open(@PathVariable long id,HttpServletRequest r){var s=access(r);statementScope(s,id);cards.detail(s,id,r.getRemoteAddr());return auth(new CardSession(s.userId(),id,s.authVersion(),s.tokenHash()),null);}
+    @PostMapping("/statements/{id}/open") public Auth open(@PathVariable long id,HttpServletRequest r){var s=access(r);statementScope(s,id);cards.detail(s,id,r.getRemoteAddr());return auth(new CardSession(s.userId(),id,s.authVersion(),s.tokenHash(),null,s.pinVerified()),null);}
     @GetMapping("/statements/{id}") public SettlementViews.Detail statement(@PathVariable long id,HttpServletRequest r){var s=access(r);statementScope(s,id);return cards.detail(s,id,r.getRemoteAddr());}
     @GetMapping("/categories") public List<SettlementViews.CategoryView> categories(HttpServletRequest r){var s=access(r);if(s.contractId()!=null)throw new ResponseStatusException(HttpStatus.FORBIDDEN);return master.categories(true);}
     @PutMapping("/lines/{id}") public PortalAdminController.Version line(@PathVariable long id,@Valid @RequestBody SettlementForms.LineForm f,HttpServletRequest r){var s=access(r);if(s.contractId()!=null)throw new ResponseStatusException(HttpStatus.FORBIDDEN);return new PortalAdminController.Version(cards.saveLine(s,id,f,r.getRemoteAddr()));}

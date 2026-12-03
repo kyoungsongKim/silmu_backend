@@ -38,7 +38,7 @@ public class BasicInformationMigrationService {
    if(!existing.isEmpty())throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.CONFLICT,"cb.duplicate");
    var input=new MemberForm(null,form.name(),form.email(),unit,form.lang(),"0000",form.status(),null,null,null,null,null,null,null,null,form.additionalEmails());
    long id=master.saveMember(input,actor,ip);var member=db.get(Member.class,id);
-   member.pinHash=data.pinHash();member.pinChangeRequired=data.pinChangeRequired();member.smsFeeEnabled=data.smsFeeEnabled();
+   member.pinHash=data.pinHash();member.pinEnc=null;member.pinChangeRequired=data.pinChangeRequired();member.smsFeeEnabled=data.smsFeeEnabled();
    for(var card:data.cards())master.saveCard(new CardForm(null,id,card.cardNo(),card.bankName(),card.accountNo(),card.contractStart(),card.contractEnd(),card.status(),card.remainingPoints(),card.cardLimit()),actor,ip);
    db.flush();jdbc.update("UPDATE card_user SET created_at=? WHERE id=?",data.createdAt(),id);
    jdbc.update("INSERT INTO setting(`key`,value) VALUES (?,?)",key,Long.toString(id));results.add(new Result(data.sourceId(),id,true));
