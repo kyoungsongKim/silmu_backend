@@ -54,10 +54,15 @@ class PortalIntegrationTest {
         db.flush();var statement=records.getFirst();String link=crypto.decryptText(statement.tokenEnc);
         var login=postJson("/api/card/link",Map.of("linkToken",link),"");
         assertThat(login.path("pinVerified").asBoolean()).isFalse();assertThat(login.path("account").asBoolean()).isFalse();
+        context.getBean(silmu.portal.common.AuditService.class).event("CARD_USER",user,"SAVE","settlement_line:99999999","127.0.0.1");
+        var activity=json.readTree(mvc.perform(get("/api/portal/statements/"+statement.id+"/activity").header("Authorization",authorization))
+            .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+        assertThat(activity.toString()).contains("LINK_SUCCESS").doesNotContain("settlement_line:99999999","pinHash","tokenEnc");
         String header=cardHeader(login.path("accessToken").asText());
         mvc.perform(get("/api/card/statements/"+statement.id).header("Authorization",header)).andExpect(status().isOk());
         mvc.perform(get("/api/card/statements").header("Authorization",header)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1));
         mvc.perform(get("/api/card/statements/"+records.get(1).id).header("Authorization",header)).andExpect(status().isForbidden());
+        mvc.perform(get("/api/portal/statements/"+statement.id+"/activity").header("Authorization",header)).andExpect(status().isUnauthorized());
         mvc.perform(post("/api/card/pin").header("Authorization",header).contentType(MediaType.APPLICATION_JSON).content("{\"pin\":\"9876\"}")).andExpect(status().isForbidden());
         var reopened=postJson("/api/card/statements/"+statement.id+"/open",Map.of(),header);
         assertThat(reopened.path("pinVerified").asBoolean()).isFalse();

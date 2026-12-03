@@ -40,6 +40,9 @@ public class PortalOperationsController {
     public record ReissuePreview(SettlementViews.Detail detail,List<SettlementViews.PendingTransaction> pending,LocalDateTime earliestDue){}
     public record MailStatus(Map<Long,MailHistoryService.Summary> deliveries,StatementHistoryService.Schedule schedule,PublicLinkService.Status link,boolean enabled,boolean scheduled){}
     public record VoucherOptions(List<SettlementViews.UploadAccount> accounts,List<PresetView> presets,String month){}
+    @GetMapping("/statements/{id}/activity") public List<StatementHistoryService.Activity> activity(Authentication a,@PathVariable long id){
+        require(a,"CB-SET-05",PermissionAction.VIEW);statements.detail(id);return history.activity(id);
+    }
     private long require(Authentication a,String page,PermissionAction action){return actors.require(a,page,action);}
     private long voucher(Authentication a,PermissionAction action){return require(a,"ACC-01",action);}
     private long source(Authentication a,PermissionAction action){

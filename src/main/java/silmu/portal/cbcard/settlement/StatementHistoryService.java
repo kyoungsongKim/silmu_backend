@@ -13,6 +13,7 @@ public class StatementHistoryService {
     public record Issue(long id,long statementId,String name,String month,String kind,int revision,LocalDateTime issuedAt,
         LocalDateTime dueAt,BigDecimal total,String reason,String actor,boolean legacy) {}
     public record Schedule(LocalDateTime nextIssue,String transactionMonth,LocalDateTime due) {}
+    public record Activity(long id,String actorType,Long actorId,String action,String target,LocalDateTime at) {}
     private final JdbcTemplate jdbc;private final SettingRepository settings;private final Clock clock;
     public StatementHistoryService(JdbcTemplate jdbc,SettingRepository settings,Clock clock){this.jdbc=jdbc;this.settings=settings;this.clock=clock;}
     public void record(SettlementEntities.Statement s,String kind,Long actor) {
@@ -34,6 +35,16 @@ public class StatementHistoryService {
         var issue=period.atDay(Math.min(issueDay,period.lengthOfMonth())).atTime(LocalTime.parse(value("settlement.issue_time")));
         if(!issue.isAfter(now)){period=period.plusMonths(1);issue=period.atDay(Math.min(issueDay,period.lengthOfMonth())).atTime(LocalTime.parse(value("settlement.issue_time")));}
         return new Schedule(issue,period.minusMonths(1).toString(),period.atDay(Math.min(dueDay,period.lengthOfMonth())).atTime(LocalTime.parse(value("settlement.due_time"))));
+    }
+    public List<Activity> activity(long statement) {
+        return jdbc.query("""
+            SELECT id,actor_type,actor_id,action,target,created_at FROM audit_log
+            WHERE target=? OR target LIKE ? OR target IN
+              (SELECT CONCAT('settlement_line:',id) FROM settlement_line WHERE settlement_id=?)
+            ORDER BY created_at,id LIMIT 5000
+            """,(r,n)->new Activity(r.getLong("id"),r.getString("actor_type"),r.getObject("actor_id",Long.class),
+                r.getString("action"),r.getString("target"),r.getObject("created_at",LocalDateTime.class)),
+            "settlement:"+statement,"settlement:"+statement+":%",statement);
     }
     private String value(String key){return settings.findById(key).orElseThrow().getValue();}
 }
