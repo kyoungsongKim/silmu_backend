@@ -17,7 +17,7 @@ public final class SettlementEntities {
     }
     @Entity(name="CBMember") @Table(name="card_user") public static class Member extends Row {
         public String name; public String email; public Long businessUnitId; @JdbcTypeCode(SqlTypes.CHAR) public String lang;
-        public String pinHash; public boolean pinChangeRequired = true; public int pinFailCount;
+        public String pinHash; public byte[] pinEnc; public boolean pinChangeRequired = true; public int pinFailCount;
         public LocalDateTime lockedUntil; public String status; public long authVersion;
         public boolean smsFeeEnabled;
         @Column(length=4000) public String additionalEmails = "";

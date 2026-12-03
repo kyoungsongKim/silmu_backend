@@ -41,6 +41,44 @@ class PortalIntegrationTest {
     long create(String name,String email,String card)throws Exception{return postJson("/api/portal/users",member(name,email,card),authorization).path("id").asLong();}
     String loginCard(String token,String pin)throws Exception{return postJson("/api/card/login",Map.of("linkToken",token,"pin",pin),"").path("accessToken").asText();}
     String cardHeader(String token){return "Bearer "+token;}
+    @Test void adminPinViewResetAndOptionalSelfChangeAreEncryptedAuditedAndRevokeSessions()throws Exception{
+        long user=create("PIN management","pin-management@example.invalid","4000000000000123");
+        String path="/api/portal/users/"+user+"/pin";
+        mvc.perform(get(path).header("Authorization",authorization)).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store")).andExpect(jsonPath("$.pin").value("1234"));
+        byte[] encrypted=jdbc.queryForObject("SELECT pin_enc FROM card_user WHERE id=?",byte[].class,user);
+        assertThat(new String(encrypted,StandardCharsets.UTF_8)).doesNotContain("1234");
+        var login=postJson("/api/card/login",Map.of("email","pin-management@example.invalid","pin","1234"),"");
+        assertThat(login.path("changeRequired").asBoolean()).isFalse();
+        String old=cardHeader(login.path("accessToken").asText());
+        // Imported hash-only credentials still open statements without a forced change.
+        var member=db.get(SettlementEntities.Member.class,user);member.pinEnc=null;member.pinChangeRequired=true;db.flush();
+        mvc.perform(get("/api/card/statements").header("Authorization",old)).andExpect(status().isOk());
+        mvc.perform(get(path).header("Authorization",authorization)).andExpect(status().isOk()).andExpect(jsonPath("$.pin").doesNotExist());
+        member.pinHash=passwords.encode("0123");db.flush();
+        mvc.perform(get(path).header("Authorization",authorization)).andExpect(status().isOk()).andExpect(jsonPath("$.pin").value("0123"));
+        member.pinFailCount=10;member.lockedUntil=java.time.LocalDateTime.now(context.getBean(java.time.Clock.class)).plusHours(1);db.flush();
+        mvc.perform(get(path).header("Authorization",authorization)).andExpect(status().isOk()).andExpect(jsonPath("$.locked").value(true));
+        mvc.perform(post(path).header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content("{\"pin\":\"12345\"}")).andExpect(status().isBadRequest());
+        mvc.perform(post(path).header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content("{\"pin\":\"0042\"}")).andExpect(status().isOk());
+        mvc.perform(get("/api/card/statements").header("Authorization",old)).andExpect(status().isUnauthorized());
+        assertThat(member.lockedUntil).isNull();assertThat(member.pinFailCount).isZero();
+        var reset=postJson("/api/card/login",Map.of("email","pin-management@example.invalid","pin","0042"),"");
+        assertThat(reset.path("changeRequired").asBoolean()).isFalse();
+        String resetHeader=cardHeader(reset.path("accessToken").asText());
+        var changed=postJson("/api/card/pin",Map.of("pin","9876"),resetHeader);
+        mvc.perform(get("/api/card/statements").header("Authorization",resetHeader)).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/card/statements").header("Authorization",cardHeader(changed.path("accessToken").asText()))).andExpect(status().isOk());
+        mvc.perform(get(path).header("Authorization",authorization)).andExpect(status().isOk()).andExpect(jsonPath("$.pin").value("9876"));
+        mvc.perform(get("/api/portal/users").header("Authorization",authorization)).andExpect(status().isOk()).andExpect(content().string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("pinHash")))).andExpect(content().string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("pinEnc"))));
+        mvc.perform(get("/api/portal/users/form").param("id",""+user).header("Authorization",authorization)).andExpect(status().isOk()).andExpect(jsonPath("$.form.pin").value(""));
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE actor_type='ADMIN' AND actor_id=? AND action='PIN_VIEW' AND target=?",Integer.class,actor,"card_user:"+user)).isGreaterThanOrEqualTo(3);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE actor_type='ADMIN' AND actor_id=? AND action='PIN_RESET' AND target=?",Integer.class,actor,"card_user:"+user)).isEqualTo(1);
+        jdbc.update("UPDATE admin_user SET role_group_id=(SELECT id FROM role_group WHERE code='VIEWER') WHERE id=?",actor);em.clear();
+        mvc.perform(get(path).header("Authorization",authorization)).andExpect(status().isForbidden());
+        mvc.perform(post(path).header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content("{\"pin\":\"1111\"}")).andExpect(status().isForbidden());
+        mvc.perform(get(path).header("Authorization",cardHeader(changed.path("accessToken").asText()))).andExpect(status().isUnauthorized());
+    }
     @Test @SuppressWarnings("unchecked") void cancelledOutboxNeverSendsAndCannotBeRetriedWhileSentAndSendingAreKept()throws Exception{
         long user=create("Cancellation test","cancellation@example.invalid","4000000000009501");
         var now=java.time.LocalDateTime.now(context.getBean(java.time.Clock.class));
@@ -264,7 +302,7 @@ class PortalIntegrationTest {
         assertThat(page).contains("0202","finance@example.invalid","1000","5000000").doesNotContain("4000000000000202","pinHash","cardNoHash");
         mvc.perform(get("/api/portal/users/form").param("id",""+user).header("Authorization",authorization)).andExpect(status().isOk()).andExpect(jsonPath("$.form.cardNo").value("")).andExpect(jsonPath("$.form.additionalEmails").value("finance@example.invalid,manager@example.invalid"));
         mvc.perform(post("/api/card/login").contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("email","shared@example.invalid","pin","1234")))).andExpect(status().isUnauthorized());
-        var login=postJson("/api/card/login",Map.of("email","shared@example.invalid","name","Second","pin","1234"),"");assertThat(login.path("changeRequired").asBoolean()).isTrue();
+        var login=postJson("/api/card/login",Map.of("email","shared@example.invalid","name","Second","pin","1234"),"");assertThat(login.path("changeRequired").asBoolean()).isFalse();
     }
     @Test void pagePermissionApiPersistsGroupOverridesAndKeepsSystemPagesSuperOnly()throws Exception{
         mvc.perform(get("/api/portal/management/groups").header("Authorization",authorization)).andExpect(status().isOk()).andExpect(jsonPath("$[0].name").isString());
@@ -350,7 +388,7 @@ class PortalIntegrationTest {
         mvc.perform(post("/api/portal/uploads/confirm").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("ticket",data.path("ticket").asText())))).andExpect(status().isOk());
         postJson("/api/portal/statements/issue",Map.of("month","2026-10"),authorization);long id=jdbc.queryForObject("SELECT id FROM settlement WHERE card_user_id=?",Long.class,user);
         String token=crypto.decryptText(jdbc.queryForObject("SELECT token_enc FROM settlement WHERE id=?",byte[].class,id));String old=loginCard(token,"1234");
-        mvc.perform(get("/api/card/statements/"+id).header("Authorization",cardHeader(old))).andExpect(status().isForbidden());
+        mvc.perform(get("/api/card/statements/"+id).header("Authorization",cardHeader(old))).andExpect(status().isOk());
         String card=postJson("/api/card/pin",Map.of("pin","4321"),cardHeader(old)).path("accessToken").asText();
         mvc.perform(get("/api/card/statements/"+id).header("Authorization",cardHeader(old))).andExpect(status().isUnauthorized());
         long category=master.categories(false).isEmpty()?0:master.categories(false).getFirst().id();

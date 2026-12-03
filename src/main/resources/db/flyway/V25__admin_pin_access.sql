@@ -1,0 +1,1 @@
+ALTER TABLE card_user ADD COLUMN pin_enc VARBINARY(255) NULL;

@@ -16,12 +16,12 @@ import org.springframework.web.server.ResponseStatusException;
 @Service @Transactional
 public class CardPinService {
     private final SettlementRepository db;private final PasswordEncoder passwords;private final SettingRepository settings;
-    private final Clock clock;private final AuditService audit;
+    private final Clock clock;private final AuditService audit;private final SecretCrypto crypto;
     private final String unknownHash;
     private final silmu.portal.cbcard.contract.ContractWorkflowRepository contracts;
-    public CardPinService(SettlementRepository db,PasswordEncoder passwords,SettingRepository settings,Clock clock,AuditService audit,silmu.portal.cbcard.contract.ContractWorkflowRepository contracts) {
+    public CardPinService(SettlementRepository db,PasswordEncoder passwords,SettingRepository settings,Clock clock,AuditService audit,silmu.portal.cbcard.contract.ContractWorkflowRepository contracts,SecretCrypto crypto) {
         this.db=db;this.passwords=passwords;this.settings=settings;this.clock=clock;this.audit=audit;
-        this.contracts=contracts;
+        this.contracts=contracts;this.crypto=crypto;
         this.unknownHash=passwords.encode(UUID.randomUUID().toString());
     }
     public record Ticket(long userId,long statementId,long authVersion,boolean changeRequired,String language,Long contractId) {
@@ -84,7 +84,7 @@ public class CardPinService {
         var user=db.lock(Member.class,access.userId());
         if(user.authVersion!=access.authVersion())throw new ResponseStatusException(HttpStatus.FORBIDDEN);
         if(passwords.matches(pin,user.pinHash))bad("cb.newPinRequired");
-        user.pinHash=passwords.encode(pin);user.pinChangeRequired=false;user.authVersion++;
+        user.pinHash=passwords.encode(pin);user.pinEnc=crypto.encryptText(pin);user.pinChangeRequired=false;user.authVersion++;
         audit.event("CARD_USER",user.id,"PIN_CHANGE","card_user:"+user.id,ip);
         return new CardSession(user.id,access.statementId(),user.authVersion,access.tokenHash(),access.contractId());
     }

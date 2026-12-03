@@ -32,6 +32,14 @@ public class PortalAdminController {
     public record Bootstrap(String name,Map<String,Set<PermissionAction>> grants,List<PageItem> pages){}
     public record MemberDetail(MemberForm form,SettlementViews.MemberView user,List<SettlementViews.UnitView> units){}
     public record Id(long id){}
+    public record PinReset(@NotBlank @Pattern(regexp="[0-9]{4}") String pin){}
+    @GetMapping("/users/{id}/pin") public ResponseEntity<MasterService.PinInfo> pin(Authentication a,@PathVariable long id,HttpServletRequest r){
+        long actor=require(a,"CB-SET-02",PermissionAction.EDIT);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(master.memberPin(id,actor,ip(r)));
+    }
+    @PostMapping("/users/{id}/pin") public void resetPin(Authentication a,@PathVariable long id,@Valid @RequestBody PinReset f,HttpServletRequest r){
+        master.resetPin(id,f.pin(),require(a,"CB-SET-02",PermissionAction.EDIT),ip(r));
+    }
     public record Count(int count){}
     public record Issue(@NotBlank String month){}
     public record Review(@NotNull Long version,boolean approve,String reason){}

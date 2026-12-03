@@ -70,6 +70,25 @@ public class MasterService {
         return new MemberForm(u.id,u.name,u.email,u.businessUnitId,u.lang,"",u.status,db.get(Unit.class,u.businessUnitId).name,"","",
             card==null?"":card.bankName,card==null?null:card.contractStart,card==null?null:card.contractEnd,card==null?null:card.remainingPoints,card==null?null:card.cardLimit,u.additionalEmails);
     }
+    public record PinInfo(String pin,boolean locked) {}
+    public PinInfo memberPin(long id,long actor,String ip) {
+        var user=db.get(Member.class,id);
+        String pin=user.pinEnc==null?null:crypto.decryptText(user.pinEnc);
+        if(pin==null) {
+            for(var card:db.query(Card.class,"from CBCard where cardUserId=:user order by id","user",id)) {
+                if(card.cardNoLast4!=null&&passwords.matches(card.cardNoLast4,user.pinHash)) {pin=card.cardNoLast4;break;}
+            }
+        }
+        audit.record(actor,"PIN_VIEW","card_user:"+id,ip);
+        return new PinInfo(pin,user.lockedUntil!=null&&user.lockedUntil.isAfter(java.time.LocalDateTime.now(clock)));
+    }
+    public void resetPin(long id,String pin,long actor,String ip) {
+        if(pin==null||!pin.matches("[0-9]{4}"))bad("cb.pinInvalid");
+        var user=db.lock(Member.class,id);
+        user.pinHash=passwords.encode(pin);user.pinEnc=crypto.encryptText(pin);user.pinChangeRequired=false;
+        user.pinFailCount=0;user.lockedUntil=null;user.authVersion++;
+        audit.record(actor,"PIN_RESET","card_user:"+id,ip);
+    }
     public long saveMember(MemberForm form,long actor,String ip) {
         Long unitId=form.businessUnitId();
         if(form.unitName()!=null&&!form.unitName().isBlank()) {
@@ -89,7 +108,8 @@ public class MasterService {
         u.additionalEmails=silmu.portal.mail.RecipientEmails.normalizeAdditional(u.email,form.additionalEmails()==null?u.additionalEmails:form.additionalEmails());
         u.businessUnitId=unitId;u.lang=form.lang();u.status=form.status();
         if(form.pin()!=null&&!form.pin().isBlank()) {
-            u.pinHash=passwords.encode(form.pin());u.pinChangeRequired=true;u.pinFailCount=0;u.lockedUntil=null;u.authVersion++;
+            if(!form.pin().matches("[0-9]{4}"))bad("cb.pinInvalid");
+            u.pinHash=passwords.encode(form.pin());u.pinEnc=crypto.encryptText(form.pin());u.pinChangeRequired=false;u.pinFailCount=0;u.lockedUntil=null;u.authVersion++;
         }
         if(u.id==null)db.save(u);
         audit.record(actor,"SAVE","card_user:"+u.id,ip);return u.id;
