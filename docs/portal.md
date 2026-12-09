@@ -10,7 +10,7 @@ provides the browser UI; Thymeleaf is used only for email and PDF rendering.
    `CARD_ENCRYPTION_KEY` and `CARD_SEARCH_HASH_KEY` are independent base64-encoded
    32-byte secrets. Keep them stable and backed up: changing them makes existing
    encrypted card/account numbers, attachments, and links unreadable or unmatchable.
-2. Start the backend. Flyway applies migrations through V32; V1 is unchanged.
+2. Start the backend. Flyway applies migrations through V33; V1 is unchanged.
    Use a dedicated Silmu database, not an existing cb-portal schema.
 3. Create an ADMIN explicitly with the existing `createUser` command if necessary.
 4. Link that exact JWT login to portal permissions explicitly:
@@ -317,3 +317,17 @@ of the supported output formats. Unknown format names return a bad request.
 Workbook and MariaDB tests check accepted separators, calendar validity, canonical
 identity/duplicate behavior, metadata edits, all nine export combinations, leading
 zeros, legacy phone grouping and export/reimport without data changes.
+## Editable annual checkup catalog
+
+V33 adds an annual product catalog without changing imported roster data.
+GET dashboard includes product names, active flags and catalogVersion.
+PUT /api/portal/checkups/products?year=2026 accepts {products, version};
+each product contains kind (stable ID), name, cost and price. Both amounts may
+be null (unconfigured). ADDITIONAL keeps its per-person amount behavior.
+The batch is validated and saved atomically with optimistic version checks.
+Omitted products are archived with their last name and prices, and cannot be
+newly selected. Existing selections remain priced and can be cleared. Inferred
+legacy selections are bound to stable IDs before catalog changes. Existing
+annual BASIC/ADVANCED prices remain effective until the catalog is first saved.
+Custom IDs use CUSTOM_ followed by a client-generated UUID. Names and prices
+are isolated by year; catalog edits require the existing VIEW and EDIT grants.

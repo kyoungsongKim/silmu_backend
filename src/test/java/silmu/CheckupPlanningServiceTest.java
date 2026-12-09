@@ -18,7 +18,7 @@ class CheckupPlanningServiceTest {
     private final CheckupPlanningService service=new CheckupPlanningService(repository,crypto,json,mock(AuditService.class),Clock.fixed(Instant.parse("2026-12-09T00:00:00Z"),ZoneId.of("Asia/Seoul")),new CheckupWorkbook());
     private byte[] encrypted(Object value)throws Exception{return crypto.encrypt(json.writeValueAsBytes(value));}
     private CheckupPlanningRepository.StoredRecipient person(long id,String plan)throws Exception{return new CheckupPlanningRepository.StoredRecipient(id,encrypted(new CheckupRecipient("Person "+id,"19900228","여","01012345678",plan,"","")),2026);}
-    private CheckupPlanningRepository.StoredSelection selection(long id,List<Kind> kinds,String cost,String price)throws Exception{return new CheckupPlanningRepository.StoredSelection(id,encrypted(new Selection(kinds,cost==null?null:new BigDecimal(cost),price==null?null:new BigDecimal(price))),0);}
+    private CheckupPlanningRepository.StoredSelection selection(long id,List<Kind> kinds,String cost,String price)throws Exception{return new CheckupPlanningRepository.StoredSelection(id,encrypted(new Selection(kinds.stream().map(Enum::name).toList(),cost==null?null:new BigDecimal(cost),price==null?null:new BigDecimal(price))),0);}
     @Test void sumsAllSelectedProductsAndIndividualAdditionalAmountsButCountsEachPersonOnce()throws Exception {
         when(repository.recipients(2026)).thenReturn(List.of(person(1,""),person(2,"")));
         when(repository.prices(2026)).thenReturn(List.of(new CheckupPlanningRepository.Price(Kind.BASIC,new BigDecimal("100"),new BigDecimal("160"),0),new CheckupPlanningRepository.Price(Kind.ADVANCED,new BigDecimal("200"),new BigDecimal("330"),0)));

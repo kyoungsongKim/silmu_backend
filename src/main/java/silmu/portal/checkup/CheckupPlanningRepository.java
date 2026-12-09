@@ -26,6 +26,17 @@ public class CheckupPlanningRepository {
     public List<StoredSelection> selections(int year) {
         return jdbc.query("SELECT recipient_id,payload,version FROM checkup_selection WHERE checkup_year=?",(r,n)->new StoredSelection(r.getLong(1),r.getBytes(2),r.getLong(3)),year);
     }
+    public record StoredCatalog(String payload,long version) {}
+    public StoredCatalog catalog(int year) {
+        return jdbc.query("SELECT payload,version FROM checkup_product_catalog WHERE price_year=?",(r,n)->new StoredCatalog(r.getString(1),r.getLong(2)),year).stream().findFirst().orElse(null);
+    }
+    public void lockCatalog(int year) {
+        jdbc.queryForList("SELECT price_year FROM checkup_product_catalog WHERE price_year=? FOR UPDATE",Integer.class,year);
+    }
+    public void saveCatalog(int year,String payload,Long version,long actor) {
+        if(version==null)jdbc.update("INSERT INTO checkup_product_catalog(price_year,payload,updated_by) VALUES (?,?,?)",year,payload,actor);
+        else if(jdbc.update("UPDATE checkup_product_catalog SET payload=?,version=version+1,updated_by=?,updated_at=CURRENT_TIMESTAMP WHERE price_year=? AND version=?",payload,actor,year,version)!=1)changed();
+    }
     public void savePrice(int year,Kind kind,PriceInput input,long actor) {
         if(input.version()==null)jdbc.update("INSERT INTO checkup_product_price(price_year,product_kind,cost,price,updated_by) VALUES (?,?,?,?,?)",year,kind.name(),input.cost(),input.price(),actor);
         else if(jdbc.update("UPDATE checkup_product_price SET cost=?,price=?,updated_by=?,updated_at=CURRENT_TIMESTAMP,version=version+1 WHERE price_year=? AND product_kind=? AND version=?",input.cost(),input.price(),actor,year,kind.name(),input.version())!=1)changed();

@@ -39,6 +39,10 @@ public class CheckupController {
         actors.require(auth,"HC-01",PermissionAction.VIEW);long actor=actors.require(auth,"HC-01",PermissionAction.DOWNLOAD);
         var file=planning.export(year,birthFormat,phoneFormat,actor,request.getRemoteAddr());return PortalAdminController.workbook(file.bytes(),file.name());
     }
+    @PutMapping("/products") public void products(Authentication auth,@RequestParam int year,@Valid @RequestBody CheckupPlanningModels.CatalogInput input,HttpServletRequest request) {
+        actors.require(auth,"HC-01",PermissionAction.VIEW);
+        long actor=actors.require(auth,"HC-01",PermissionAction.EDIT);planning.saveProducts(year,input,actor,request.getRemoteAddr());
+    }
     @PutMapping("/products/{kind}") public void price(Authentication auth,@PathVariable CheckupPlanningModels.Kind kind,@RequestParam int year,@Valid @RequestBody CheckupPlanningModels.PriceInput input,HttpServletRequest request) {
         actors.require(auth,"HC-01",PermissionAction.VIEW);
         long actor=actors.require(auth,"HC-01",PermissionAction.EDIT);planning.savePrice(year,kind,input,actor,request.getRemoteAddr());

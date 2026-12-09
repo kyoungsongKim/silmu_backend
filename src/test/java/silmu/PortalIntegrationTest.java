@@ -91,6 +91,55 @@ class PortalIntegrationTest {
         mvc.perform(get("/api/portal/checkups/export").param("year","2024").header("Authorization",authorization)).andExpect(status().isForbidden());
         mvc.perform(get("/api/portal/checkups/export")).andExpect(status().isUnauthorized());
     }
+    @Test void annualCatalogAddsRenamesAndArchivesProductsWithAtomicVersionedSaves()throws Exception {
+        var values=CheckupWorkbookTest.valid();values[4]="기본검진";
+        context.getBean(silmu.portal.checkup.CheckupService.class).upload(2024,"catalog.xlsx",CheckupWorkbookTest.file(values),actor,"127.0.0.1");
+        long id=checkupDashboard(2024).path("rows").get(0).path("id").asLong();
+        checkupPut("/products/BASIC",2024,Map.of("cost","100","price","200"),200);
+        var basic=Map.of("kind","BASIC","name","기본 종합검진","cost","120","price","250");
+        var custom=Map.of("kind","CUSTOM_test","name","MRI 검진","cost","200","price","350");
+        var additional=Map.of("kind","ADDITIONAL","name","선택 추가검진");
+        checkupPut("/products",2024,Map.of("products",List.of(basic,custom,additional)),200);
+        var initial=checkupDashboard(2024);assertThat(initial.path("catalogVersion").asLong()).isZero();
+        assertThat(initial.path("rows").get(0).path("plannedCheckup").asText()).isEqualTo("기본 종합검진");
+        checkupPut("/"+id+"/selection",2024,Map.of("kinds",List.of("BASIC","CUSTOM_test","ADDITIONAL"),"additionalCost","20","additionalPrice","50","version",0),200);
+        assertThat(checkupDashboard(2024).path("totals").path("totalPrice").asText()).isEqualTo("650");
+        var renamed=Map.of("kind","CUSTOM_test","name","정밀 MRI 검진","cost","200","price","350");
+        checkupPut("/products",2024,Map.of("products",List.of(renamed,additional),"version",0),200);
+        var archived=checkupDashboard(2024);assertThat(archived.path("rows").get(0).path("plannedCheckup").asText()).isEqualTo("기본 종합검진, 정밀 MRI 검진, 선택 추가검진");
+        assertThat(archived.path("totals").path("totalPrice").asText()).isEqualTo("650");
+        assertThat(archived.path("products").findValues("active").stream().filter(JsonNode::asBoolean).count()).isEqualTo(2);
+        checkupPut("/products",2024,Map.of("products",List.of(basic),"version",0),409);
+        checkupPut("/products",2024,Map.of("products",List.of(basic),"version",1),400);
+        checkupPut("/products",2024,Map.of("products",List.of(renamed,renamed),"version",1),400);
+        checkupPut("/products",2024,Map.of("products",List.of(renamed,Map.of("kind","CUSTOM_bad","name","","cost","1","price","2")),"version",1),400);
+        assertThat(checkupDashboard(2024).path("catalogVersion").asLong()).isEqualTo(1);
+        checkupPut("/"+id+"/selection",2024,Map.of("kinds",List.of("CUSTOM_unknown"),"version",0),400);
+        checkupPut("/"+id+"/selection",2024,Map.of("kinds",List.of("CUSTOM_test"),"version",1),200);
+        checkupPut("/"+id+"/selection",2024,Map.of("kinds",List.of("BASIC"),"version",2),400);
+        assertThat(checkupDashboard(2025).path("products").get(0).path("name").asText()).isEqualTo("기본검진");
+        checkupPut("/products",2024,Map.of("products",List.of(),"version",1),200);
+        assertThat(checkupDashboard(2024).path("products").findValues("active")).allMatch(n->!n.asBoolean());
+        assertThat(checkupDashboard(2024).path("totals").path("totalPrice").asText()).isEqualTo("350");
+        jdbc.update("UPDATE admin_user SET role_group_id=(SELECT id FROM role_group WHERE code='VIEWER') WHERE id=?",actor);em.clear();
+        checkupPut("/products",2024,Map.of("products",List.of(),"version",2),403);
+    }
+    @Test void importedCustomProductNamesStayLinkedAfterRenameAndDeletion()throws Exception {
+        var product=Map.of("kind","CUSTOM_mri","name","MRI 검진","cost","200","price","350");
+        checkupPut("/products",2025,Map.of("products",List.of(product)),200);
+        var values=CheckupWorkbookTest.valid();values[4]="MRI 검진";
+        context.getBean(silmu.portal.checkup.CheckupService.class).upload(2025,"custom.xlsx",CheckupWorkbookTest.file(values),actor,"127.0.0.1");
+        assertThat(checkupDashboard(2025).path("totals").path("totalPrice").asText()).isEqualTo("350");
+        checkupPut("/products",2025,Map.of("products",List.of(Map.of("kind","CUSTOM_mri","name","정밀검진","cost","250","price","400")),"version",0),200);
+        assertThat(checkupDashboard(2025).path("rows").get(0).path("plannedCheckup").asText()).isEqualTo("정밀검진");
+        assertThat(checkupDashboard(2025).path("totals").path("totalPrice").asText()).isEqualTo("400");
+        checkupPut("/products",2025,Map.of("products",List.of(),"version",1),200);
+        var row=checkupDashboard(2025).path("rows").get(0);
+        assertThat(row.path("plannedCheckup").asText()).isEqualTo("정밀검진");
+        assertThat(row.path("totalPrice").asText()).isEqualTo("400");
+        checkupPut("/"+row.path("id").asLong()+"/selection",2025,Map.of("kinds",List.of(),"version",row.path("version").asLong()),200);
+        assertThat(checkupDashboard(2025).path("totals").path("plannedPeople").asInt()).isZero();
+    }
     JsonNode checkupDashboard(int year)throws Exception{return json.readTree(mvc.perform(get("/api/portal/checkups/dashboard").param("year",Integer.toString(year)).header("Authorization",authorization)).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store")).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));}
     void checkupPut(String path,int year,Object form,int expected)throws Exception{mvc.perform(put("/api/portal/checkups"+path).param("year",Integer.toString(year)).header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(form))).andExpect(status().is(expected));}
     @Test void annualCheckupPricesMultiSelectionsAndPersonalAmountsRecalculateExactTotals()throws Exception {
