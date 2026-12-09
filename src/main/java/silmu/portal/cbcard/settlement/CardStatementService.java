@@ -26,6 +26,20 @@ public class CardStatementService {
     public SettlementViews.Detail detail(CardSession user,long id,String ip) {
         own(user,id,false);audit.event("CARD_USER",user.userId(),"VIEW","settlement:"+id,ip);return statements.detail(id);
     }
+    public record Usage(String month,java.math.BigDecimal total,Map<String,java.math.BigDecimal> categories) {}
+    public List<Usage> spending(CardSession user) {
+        var result=new ArrayList<Usage>();
+        for(var statement:statements.history(user.userId()).stream().filter(item->user.tokenHash().isEmpty()||item.id()==user.statementId()).toList()) {
+            var detail=statements.detail(statement.id());
+            var categories=new TreeMap<String,java.math.BigDecimal>();
+            for(var line:detail.lines()) {
+                String name=line.categoryId()==null?"UNCLASSIFIED":db.get(Category.class,line.categoryId()).nameKo;
+                categories.merge(name,line.amount(),java.math.BigDecimal::add);
+            }
+            result.add(new Usage(statement.month(),detail.lines().stream().map(SettlementViews.LineView::amount).reduce(java.math.BigDecimal.ZERO,java.math.BigDecimal::add),categories));
+        }
+        return result;
+    }
     public long saveLine(CardSession user,long lineId,SettlementForms.LineForm form,String ip) {
         var line=db.get(Line.class,lineId);var s=own(user,line.settlementId,true);
         if(s.id!=user.statementId())throw new ResponseStatusException(HttpStatus.FORBIDDEN);

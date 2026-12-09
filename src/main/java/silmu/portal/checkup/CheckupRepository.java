@@ -1,0 +1,22 @@
+package silmu.portal.checkup;
+
+import java.util.List;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Repository;
+
+@Repository
+public class CheckupRepository {
+    private final JdbcTemplate jdbc;
+    public CheckupRepository(JdbcTemplate jdbc) { this.jdbc = jdbc; }
+    public record Stored(long id, byte[] details) {}
+    public List<Stored> list() {
+        return jdbc.query("SELECT id, encrypted_details FROM checkup_recipient ORDER BY id DESC",
+            (rs, row) -> new Stored(rs.getLong(1), rs.getBytes(2)));
+    }
+    public boolean exists(String hash) {
+        return jdbc.queryForObject("SELECT COUNT(*) FROM checkup_recipient WHERE identity_hash=?", Long.class, hash) > 0;
+    }
+    public void insert(String hash, byte[] details, long actor) {
+        jdbc.update("INSERT INTO checkup_recipient(identity_hash,encrypted_details,created_by) VALUES (?,?,?)", hash, details, actor);
+    }
+}

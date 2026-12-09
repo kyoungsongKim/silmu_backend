@@ -36,6 +36,7 @@ public class PortalOperationsController {
     public record Version(@NotNull Long version){}
     public record Favorite(@NotBlank @Size(max=100)String name){}
     public record ImportSource(long accountId,@NotBlank String month,@NotBlank String itemsJson){}
+    public record ExcludeSource(long accountId,@NotBlank String month,@NotBlank String itemsJson,boolean restore){}
     public record Selection(@NotEmpty @Size(max=1000)List<Long> ids){}
     public record ReissuePreview(SettlementViews.Detail detail,List<SettlementViews.PendingTransaction> pending,LocalDateTime earliestDue){}
     public record MailStatus(Map<Long,MailHistoryService.Summary> deliveries,StatementHistoryService.Schedule schedule,PublicLinkService.Status link,boolean enabled,boolean scheduled){}
@@ -93,5 +94,8 @@ public class PortalOperationsController {
     }
     @PostMapping("/vouchers/settlements") public PortalAdminController.Count source(Authentication a,@Valid @RequestBody ImportSource f,HttpServletRequest r){
         return new PortalAdminController.Count(source.load(f.accountId(),f.month(),f.itemsJson(),source(a,PermissionAction.CREATE),r.getRemoteAddr()));
+    }
+    @PostMapping("/vouchers/settlements/exclusions") public PortalAdminController.Count excludeSource(Authentication a,@Valid @RequestBody ExcludeSource f,HttpServletRequest r){
+        return new PortalAdminController.Count(source.exclude(f.accountId(),f.month(),f.itemsJson(),f.restore(),source(a,PermissionAction.CREATE),r.getRemoteAddr()));
     }
 }

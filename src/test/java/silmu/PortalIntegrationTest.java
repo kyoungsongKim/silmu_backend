@@ -35,6 +35,69 @@ class PortalIntegrationTest {
     @Autowired SettlementRepository db;@Autowired SecretCrypto crypto;@Autowired ContractWorkflowService contracts;@Autowired CardApiTokens cardTokens;
     @Autowired org.springframework.context.ApplicationContext context;
     String login,authorization;long actor;
+    @Test void checkupRosterImportsEncryptedDataAndEnforcesPermissions() throws Exception {
+        mvc.perform(get("/api/portal/checkups")).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/portal/checkups/import-template").header("Authorization", authorization))
+            .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"));
+        byte[] content = CheckupWorkbookTest.file(CheckupWorkbookTest.valid());
+        var upload = new MockMultipartFile("file", "roster.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", content);
+        mvc.perform(multipart("/api/portal/checkups/import").file(upload).header("Authorization", authorization))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.count").value(1));
+        mvc.perform(get("/api/portal/checkups").header("Authorization", authorization))
+            .andExpect(status().isOk()).andExpect(jsonPath("$[0].phone").value("01012345678"));
+        byte[] stored = jdbc.queryForObject("SELECT encrypted_details FROM checkup_recipient WHERE created_by=?", byte[].class, actor);
+        assertThat(new String(stored, StandardCharsets.UTF_8)).doesNotContain("01012345678", "19900228");
+        mvc.perform(multipart("/api/portal/checkups/import").file(upload).header("Authorization", authorization).header("Accept-Language", "ko"))
+            .andExpect(status().isBadRequest()).andExpect(jsonPath("$.row").value(3));
+        jdbc.update("UPDATE admin_user SET role_group_id=(SELECT id FROM role_group WHERE code='VIEWER') WHERE id=?", actor); em.clear();
+        mvc.perform(multipart("/api/portal/checkups/import").file(upload).header("Authorization", authorization)).andExpect(status().isForbidden());
+        jdbc.update("UPDATE silmu_users SET enabled=FALSE WHERE id=?", login); em.clear();
+        mvc.perform(get("/api/portal/checkups").header("Authorization", authorization)).andExpect(status().isUnauthorized());
+    }
+    @Test void expenseDocumentsSaveEncryptedPayloadAttachEvidenceAndDownloadNamedTemplates()throws Exception {
+        var form=ExpenseRendererTest.expense();
+        var saved=postJson("/api/portal/expenses",Map.of("form",form),authorization);
+        long id=saved.path("id").asLong();assertThat(saved.path("fileName").asText()).isEqualTo("비용정산서_테스트작성자_20261208.xlsx");
+        byte[] encrypted=jdbc.queryForObject("SELECT payload FROM expense_document WHERE id=?",byte[].class,id);
+        assertThat(new String(encrypted,StandardCharsets.UTF_8)).doesNotContain("테스트작성자","0012345678");
+        var proof=new MockMultipartFile("files","proof.pdf","application/pdf","%PDF-test".getBytes(StandardCharsets.UTF_8));
+        byte[] png=Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aB1kAAAAASUVORK5CYII=");
+        var attached=mvc.perform(multipart("/api/portal/expenses/"+id+"/evidence").file(proof).file(new MockMultipartFile("files","receipt.png","image/png",png)).header("Authorization",authorization))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.evidence.length()").value(2)).andReturn();
+        long evidence=json.readTree(attached.getResponse().getContentAsString(StandardCharsets.UTF_8)).path("evidence").get(0).path("id").asLong();
+        mvc.perform(get("/api/portal/expenses/"+id+"/evidence/"+evidence).header("Authorization",authorization)).andExpect(status().isOk()).andExpect(content().bytes(proof.getBytes()));
+        long other=postJson("/api/portal/expenses",Map.of("form",form),authorization).path("id").asLong();
+        mvc.perform(get("/api/portal/expenses/"+other+"/evidence/"+evidence).header("Authorization",authorization)).andExpect(status().isNotFound());
+        var download=mvc.perform(get("/api/portal/expenses/"+id+"/download").header("Authorization",authorization)).andExpect(status().isOk()).andReturn().getResponse();
+        assertThat(org.springframework.http.ContentDisposition.parse(download.getHeader("Content-Disposition")).getFilename()).isEqualTo("비용정산서_테스트작성자_20261208.xlsx");
+        try(var wb=new org.apache.poi.xssf.usermodel.XSSFWorkbook(new java.io.ByteArrayInputStream(download.getContentAsByteArray()))){assertThat(wb.getSheet("증빙")).isNotNull();}
+        byte[] bundle=mvc.perform(get("/api/portal/expenses/"+id+"/download").param("bundle","true").header("Authorization",authorization)).andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray();
+        try(var zip=new java.util.zip.ZipInputStream(new java.io.ByteArrayInputStream(bundle))){var names=new ArrayList<String>();for(var entry=zip.getNextEntry();entry!=null;entry=zip.getNextEntry())names.add(entry.getName());assertThat(names).containsExactly("비용정산서_테스트작성자_20261208.xlsx","evidence/1_proof.pdf","evidence/2_receipt.png");}
+        mvc.perform(multipart("/api/portal/expenses/"+id+"/evidence").file(proof).file(new MockMultipartFile("files","empty.pdf","application/pdf",new byte[0])).header("Authorization",authorization)).andExpect(status().isBadRequest());
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM expense_evidence WHERE document_id=?",Long.class,id)).isEqualTo(2);
+    }
+    @Test void expenseTripValidationVersionChecksAndPermissionsProtectSavedDocuments()throws Exception {
+        var form=ExpenseRendererTest.trip(silmu.portal.expense.ExpenseModels.Kind.REPORT,5);
+        mvc.perform(get("/api/portal/expenses")).andExpect(status().isUnauthorized());
+        var saved=postJson("/api/portal/expenses",Map.of("form",form),authorization);long id=saved.path("id").asLong();
+        var update=Map.of("form",form,"version",0);
+        mvc.perform(put("/api/portal/expenses/"+id).header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(update)))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.version").value(1));
+        mvc.perform(put("/api/portal/expenses/"+id).header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(update))).andExpect(status().isConflict());
+        var invalid=json.valueToTree(form);((com.fasterxml.jackson.databind.node.ObjectNode)invalid).put("endDate","2026-06-30");
+        mvc.perform(post("/api/portal/expenses").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("form",invalid)))).andExpect(status().isBadRequest());
+        var invalidExpense=json.valueToTree(ExpenseRendererTest.expense());((com.fasterxml.jackson.databind.node.ObjectNode)invalidExpense.path("lines").get(0)).put("amount",-1);
+        mvc.perform(post("/api/portal/expenses").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("form",invalidExpense)))).andExpect(status().isBadRequest());
+        byte[] output=mvc.perform(get("/api/portal/expenses/"+id+"/download").header("Authorization",authorization)).andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray();
+        try(var doc=new org.apache.poi.xwpf.usermodel.XWPFDocument(new java.io.ByteArrayInputStream(output))){assertThat(doc.getTables().getFirst().getText()).contains("업무 내용 4").doesNotContain("{{");}
+        jdbc.update("UPDATE admin_user SET role_group_id=(SELECT id FROM role_group WHERE code='VIEWER') WHERE id=?",actor);em.clear();
+        mvc.perform(get("/api/portal/expenses/"+id).header("Authorization",authorization)).andExpect(status().isOk());
+        mvc.perform(post("/api/portal/expenses").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("form",form)))).andExpect(status().isForbidden());
+        mvc.perform(put("/api/portal/expenses/"+id).header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("form",form,"version",1)))).andExpect(status().isForbidden());
+        mvc.perform(multipart("/api/portal/expenses/"+id+"/evidence").file(new MockMultipartFile("files","p.pdf","application/pdf",new byte[]{1})).header("Authorization",authorization)).andExpect(status().isForbidden());
+        jdbc.update("UPDATE silmu_users SET enabled=FALSE WHERE id=?",login);em.clear();
+        mvc.perform(get("/api/portal/expenses").header("Authorization",authorization)).andExpect(status().isUnauthorized());
+    }
     @BeforeEach void fixture(){login="portal-"+UUID.randomUUID();jdbc.update("INSERT INTO silmu_users(id,name,password_hash,role,enabled) VALUES (?,'Portal Test',?,'ADMIN',TRUE)",login,passwords.encode("Portal-test-password!"));jdbc.update("INSERT INTO admin_user(login_id,password_hash,name,email,role_group_id) SELECT ?,?,'Portal Test',?,id FROM role_group WHERE code='SUPER_ADMIN'",login,passwords.encode("Portal-test-password!"),login+"@example.invalid");actor=jdbc.queryForObject("SELECT id FROM admin_user WHERE login_id=?",Long.class,login);authorization="Bearer "+jwt.createToken(login);}
     Map<String,Object> member(String name,String email,String card){var f=new HashMap<String,Object>();f.put("name",name);f.put("email",email);f.put("unitName","Portal Test Unit");f.put("lang","KO");f.put("pin","1234");f.put("status","ACTIVE");f.put("cardNo",card);f.put("bankName","Test Bank");f.put("accountNo",card.substring(8));f.put("contractStart","2026-01-01");f.put("contractEnd","2026-12-31");f.put("remainingPoints",1000);f.put("cardLimit",5000000);return f;}
     JsonNode postJson(String path,Object data,String token)throws Exception{return json.readTree(mvc.perform(post(path).header("Authorization",token).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(data))).andExpect(status().is2xxSuccessful()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));}
@@ -51,6 +114,8 @@ class PortalIntegrationTest {
             s.issuedAt=now;s.dueAt=now.plusDays(7);s.tokenExpiresAt=now.plusDays(7);
             String value=crypto.token();s.tokenHash=SecretCrypto.digest(value);s.tokenEnc=crypto.encryptText(value);db.save(s);records.add(s);
         }
+        var another=new SettlementEntities.Statement();another.cardUserId=user;another.yearMonth="2099-02";another.totalAmount=java.math.BigDecimal.ZERO;another.status="DRAFT";
+        another.issuedAt=now;another.dueAt=now.plusDays(7);another.tokenExpiresAt=now.plusDays(7);String anotherToken=crypto.token();another.tokenHash=SecretCrypto.digest(anotherToken);another.tokenEnc=crypto.encryptText(anotherToken);db.save(another);
         db.flush();var statement=records.getFirst();String link=crypto.decryptText(statement.tokenEnc);
         var login=postJson("/api/card/link",Map.of("linkToken",link),"");
         assertThat(login.path("pinVerified").asBoolean()).isFalse();assertThat(login.path("account").asBoolean()).isFalse();
@@ -59,6 +124,8 @@ class PortalIntegrationTest {
             .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
         assertThat(activity.toString()).contains("LINK_SUCCESS").doesNotContain("settlement_line:99999999","pinHash","tokenEnc");
         String header=cardHeader(login.path("accessToken").asText());
+        mvc.perform(get("/api/card/spending").header("Authorization",header)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1)).andExpect(jsonPath("$[0].month").value("2099-03"));
+        mvc.perform(get("/api/card/spending")).andExpect(status().isUnauthorized());
         mvc.perform(get("/api/card/statements/"+statement.id).header("Authorization",header)).andExpect(status().isOk());
         mvc.perform(get("/api/card/statements").header("Authorization",header)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1));
         mvc.perform(get("/api/card/statements/"+records.get(1).id).header("Authorization",header)).andExpect(status().isForbidden());
@@ -304,16 +371,55 @@ class PortalIntegrationTest {
         var source=json.readTree(mvc.perform(get("/api/portal/vouchers/settlements").param("accountId",""+account).param("month","2099-07").header("Authorization",authorization))
             .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));
         assertThat(source.path("rows").size()).isEqualTo(3);
+        var excluded=new ArrayList<Map<String,Object>>();
+        for(var row:source.path("rows"))if(row.path("sourceKey").asText().equals("FEE")||excluded.isEmpty())
+            excluded.add(Map.of("key",row.path("key").asText(),"version",row.path("version").asLong()));
+        assertThat(excluded).hasSize(2);
+        var stale=Map.of("key",excluded.getFirst().get("key"),"version",source.path("rows").get(0).path("version").asLong()+1);
+        mvc.perform(post("/api/portal/vouchers/settlements/exclusions").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON)
+            .content(json.writeValueAsBytes(Map.of("accountId",account,"month","2099-07","itemsJson",json.writeValueAsString(List.of(stale)),"restore",false)))).andExpect(status().isConflict());
+        mvc.perform(post("/api/portal/vouchers/settlements/exclusions").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON)
+            .content(json.writeValueAsBytes(Map.of("accountId",account,"month","2099-07","itemsJson",json.writeValueAsString(List.of(excluded.getFirst(),excluded.getFirst())),"restore",false)))).andExpect(status().isBadRequest());
+        var exclusionRequest=new HashMap<String,Object>();exclusionRequest.put("accountId",account);exclusionRequest.put("month","2099-07");
+        exclusionRequest.put("itemsJson",json.writeValueAsString(excluded));exclusionRequest.put("restore",false);
+        assertThat(postJson("/api/portal/vouchers/settlements/exclusions",exclusionRequest,authorization).path("count").asInt()).isEqualTo(2);
+        em.clear();
+        mvc.perform(get("/api/portal/vouchers/settlements").param("accountId",""+account).param("month","2099-07").header("Authorization",authorization))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.count").value(1)).andExpect(jsonPath("$.rows.length()").value(1));
+        assertThat(statements.detail(id).lines()).hasSize(2);
+        assertThat(statements.detail(id).statement().total()).isEqualByComparingTo("11600");
+        mvc.perform(post("/api/portal/vouchers/settlements").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON)
+            .content(json.writeValueAsBytes(Map.of("accountId",account,"month","2099-07","itemsJson",json.writeValueAsString(excluded))))).andExpect(status().isConflict());
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM quick_voucher WHERE source_settlement_id=?",Long.class,id)).isZero();
+        exclusionRequest.put("restore",true);
+        assertThat(postJson("/api/portal/vouchers/settlements/exclusions",exclusionRequest,authorization).path("count").asInt()).isEqualTo(2);
+        mvc.perform(get("/api/portal/vouchers/settlements").param("accountId",""+account).param("month","2099-07").header("Authorization",authorization))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.count").value(3));
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM voucher_source_exclusion WHERE settlement_id=?",Long.class,id)).isZero();
         List<Map<String,Object>> selected=new ArrayList<>();
-        for(var row:source.path("rows")){assertThat(row.path("key").asText()).isNotBlank();selected.add(Map.of("key",row.path("key").asText(),"version",row.path("version").asLong(),"accountCode","6000","accountName","Test expense"));}
+        for(var row:source.path("rows")){
+            assertThat(row.path("key").asText()).isNotBlank();
+            String accountName=row.path("accountName").asText();
+            assertThat(row.path("memo").asText()).isEqualTo(row.path("unit").asText()+" "+(accountName.isBlank()?"":accountName+" ")+"("+row.path("name").asText()+")")
+                .doesNotContain("Persisted project","Persisted business purpose","100 CAS");
+            selected.add(Map.of("key",row.path("key").asText(),"version",row.path("version").asLong(),"accountCode","6000","accountName","Test expense"));
+        }
         var imported=postJson("/api/portal/vouchers/settlements",Map.of("accountId",account,"month","2099-07","itemsJson",json.writeValueAsString(selected)),authorization);
         assertThat(imported.path("count").asInt()).isEqualTo(3);
         mvc.perform(get("/api/portal/vouchers/settlements").param("accountId",""+account).param("month","2099-07").header("Authorization",authorization))
             .andExpect(status().isOk()).andExpect(jsonPath("$.count").value(0));
         var ids=jdbc.queryForList("SELECT id FROM quick_voucher WHERE source_settlement_id=?",Long.class,id);
+        String expectedMemo=source.path("rows").get(0).path("unit").asText()+" Test expense ("+source.path("rows").get(0).path("name").asText()+")";
+        for(long voucherId:ids){
+            var lines=json.readTree(jdbc.queryForObject("SELECT lines_json FROM quick_voucher WHERE id=?",String.class,voucherId));
+            assertThat(lines.get(0).path("summary").asText()).isEqualTo(expectedMemo);
+        }
         var export=mvc.perform(post("/api/portal/vouchers/export").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON)
             .content(json.writeValueAsBytes(Map.of("ids",ids)))).andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray();
-        try(var workbook=new org.apache.poi.hssf.usermodel.HSSFWorkbook(new java.io.ByteArrayInputStream(export))){assertThat(workbook.getNumberOfSheets()).isPositive();}
+        try(var workbook=new org.apache.poi.hssf.usermodel.HSSFWorkbook(new java.io.ByteArrayInputStream(export))){
+            assertThat(workbook.getNumberOfSheets()).isPositive();
+            for(int i=0;i<ids.size();i++)assertThat(workbook.getSheetAt(0).getRow(12+i).getCell(11).getStringCellValue()).isEqualTo(expectedMemo);
+        }
         mvc.perform(get("/api/portal/mail/history").param("statement",""+id).header("Authorization",authorization))
             .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(2)).andExpect(jsonPath("$[0].requestedAt").isNotEmpty());
     }
@@ -321,12 +427,16 @@ class PortalIntegrationTest {
         jdbc.update("UPDATE admin_user SET status='SUSPENDED' WHERE id=?",actor);em.clear();
         mvc.perform(get("/api/portal/uploads/accounts").header("Authorization",authorization)).andExpect(status().isForbidden());
         mvc.perform(get("/api/portal/vouchers/options").header("Authorization",authorization)).andExpect(status().isForbidden());
+        mvc.perform(post("/api/portal/vouchers/settlements/exclusions").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON)
+            .content(json.writeValueAsBytes(Map.of("accountId",1,"month","2099-07","itemsJson","[]","restore",false)))).andExpect(status().isForbidden());
         mvc.perform(get("/api/portal/mail/history").header("Authorization",authorization)).andExpect(status().isForbidden());
     }
     @Test void jwtAndLatestDatabasePermissionsProtectEveryBusinessRequest()throws Exception{
         mvc.perform(get("/api/portal/users")).andExpect(status().isUnauthorized());
         mvc.perform(get("/api/portal/bootstrap").header("Authorization",authorization)).andExpect(status().isOk()).andExpect(jsonPath("$.grants.CB-SET-01").isArray());
         jdbc.update("UPDATE admin_user SET role_group_id=(SELECT id FROM role_group WHERE code='VIEWER') WHERE id=?",actor);em.clear();
+        mvc.perform(post("/api/portal/vouchers/settlements/exclusions").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON)
+            .content(json.writeValueAsBytes(Map.of("accountId",1,"month","2099-07","itemsJson","[]","restore",false)))).andExpect(status().isForbidden());
         mvc.perform(post("/api/portal/users").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(member("Denied","denied@example.invalid","4000000000000201")))).andExpect(status().isForbidden());
         jdbc.update("UPDATE silmu_users SET enabled=FALSE WHERE id=?",login);em.clear();
         mvc.perform(get("/api/portal/users").header("Authorization",authorization)).andExpect(status().isUnauthorized());

@@ -38,32 +38,52 @@ public class SettlementVoucherService {
         return new Preview(source.page(hash,month,selected),count,selected,pages);
     }
     public int load(long accountId,String month,String itemsJson,long actor,String ip) {
+        var selections=selections(itemsJson);
+        var rows=selectedRows(accountId,month,selections,false);
+        for(var selected:selections) {
+            var row=rows.get(selected.key());
+            String accountName=selected.accountName()==null?row.accountName():selected.accountName();
+            var line=new LineInput(selected.accountCode()==null?row.accountCode():selected.accountCode(),accountName,
+                row.displayAmount(),selected.partnerCode(),selected.partnerName(),selected.summaryCode(),selected.summary()==null?row.memo(accountName):selected.summary(),selected.businessNumber(),selected.siteCode(),row.date());
+            String lines;try{lines=json.writeValueAsString(List.of(line));}catch(Exception ex){throw new IllegalStateException(ex);}
+            long id=vouchers.save(null,new Input(null,UUID.randomUUID().toString(),null,row.direction(),accountId,"",row.merchant(),lines),actor,ip);
+            var voucher=repository.get(id,false);voucher.sourceSettlementId=row.statementId();voucher.sourceKey=row.sourceKey();repository.flush();
+        }
+        audit.record(actor,"IMPORT","quick_voucher:source:"+accountId+":"+month+":count:"+selections.size(),ip);return selections.size();
+    }
+    public int exclude(long accountId,String month,String itemsJson,boolean restore,long actor,String ip) {
+        var selections=selections(itemsJson);
+        var rows=selectedRows(accountId,month,selections,restore);
+        int changed=0;
+        for(var selected:selections)changed+=source.exclude(rows.get(selected.key()),actor,restore);
+        audit.record(actor,restore?"RESTORE":"EXCLUDE","quick_voucher:source:"+accountId+":"+month+":count:"+changed,ip);
+        return changed;
+    }
+    private List<Selection> selections(String itemsJson) {
         if(itemsJson==null||itemsJson.length()>1500000)bad("qv.invalid");
         List<Selection> selections;
-        try{selections=json.readValue(itemsJson,new TypeReference<List<Selection>>(){});}catch(Exception ex){bad("qv.invalid");return 0;}
+        try{selections=json.readValue(itemsJson,new TypeReference<List<Selection>>(){});}catch(Exception ex){bad("qv.invalid");return List.of();}
         if(selections==null||selections.isEmpty()||selections.size()>100||selections.stream().anyMatch(s->s==null||s.key()==null))bad("qs.select");
+        return selections;
+    }
+    private Map<String,SettlementVoucherRepository.Source> selectedRows(long accountId,String month,List<Selection> selections,boolean includeExcluded) {
         var keys=selections.stream().map(Selection::key).toList();if(new HashSet<>(keys).size()!=keys.size())bad("qv.invalid");
         settings.lock("settlement.issue_day").orElseThrow();String hash=account(accountId,month);
         Map<Long,Long> versions=new TreeMap<>();
         for(var selected:selections) {
             if(selected.version()==null||!selected.key().matches("[0-9]+:(LINE:[0-9]+|FEE)"))bad("qv.invalid");
             long statement;
-            try{statement=Long.parseLong(selected.key().substring(0,selected.key().indexOf(':')));}catch(NumberFormatException ex){bad("qv.invalid");return 0;}
+            try{statement=Long.parseLong(selected.key().substring(0,selected.key().indexOf(':')));}catch(NumberFormatException ex){bad("qv.invalid");return Map.of();}
             Long previous=versions.putIfAbsent(statement,selected.version());
             if(previous!=null&&!previous.equals(selected.version()))bad("qv.invalid");
         }
         for(var entry:versions.entrySet())if(!Objects.equals(repository.lockStatement(entry.getKey()),entry.getValue()))throw new ResponseStatusException(HttpStatus.CONFLICT,"qs.changed");
-        Map<String,SettlementVoucherRepository.Source> rows=new HashMap<>();source.selected(hash,month,keys).forEach(row->rows.put(row.key(),row));
+        Map<String,SettlementVoucherRepository.Source> rows=new HashMap<>();source.selected(hash,month,keys,includeExcluded).forEach(row->rows.put(row.key(),row));
         if(rows.size()!=selections.size())throw new ResponseStatusException(HttpStatus.CONFLICT,"qs.changed");
         for(var selected:selections) {
             var row=rows.get(selected.key());
             if(!Objects.equals(selected.version(),row.version()))throw new ResponseStatusException(HttpStatus.CONFLICT,"qs.changed");
-            var line=new LineInput(selected.accountCode()==null?row.accountCode():selected.accountCode(),selected.accountName()==null?row.accountName():selected.accountName(),
-                row.displayAmount(),selected.partnerCode(),selected.partnerName(),selected.summaryCode(),selected.summary()==null?row.memo():selected.summary(),selected.businessNumber(),selected.siteCode(),row.date());
-            String lines;try{lines=json.writeValueAsString(List.of(line));}catch(Exception ex){throw new IllegalStateException(ex);}
-            long id=vouchers.save(null,new Input(null,UUID.randomUUID().toString(),null,row.direction(),accountId,"",row.merchant(),lines),actor,ip);
-            var voucher=repository.get(id,false);voucher.sourceSettlementId=row.statementId();voucher.sourceKey=row.sourceKey();repository.flush();
         }
-        audit.record(actor,"IMPORT","quick_voucher:source:"+accountId+":"+month+":count:"+selections.size(),ip);return selections.size();
+        return rows;
     }
 }

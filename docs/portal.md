@@ -1,4 +1,4 @@
-# CB portal migration (0.1.12)
+# CB portal migration (0.1.19)
 
 The business services from cb-portal are exposed as JSON APIs. Administration uses
 the existing Silmu JWT and an active `silmu_users` ADMIN. The Next.js repository
@@ -10,7 +10,7 @@ provides the browser UI; Thymeleaf is used only for email and PDF rendering.
    `CARD_ENCRYPTION_KEY` and `CARD_SEARCH_HASH_KEY` are independent base64-encoded
    32-byte secrets. Keep them stable and backed up: changing them makes existing
    encrypted card/account numbers, attachments, and links unreadable or unmatchable.
-2. Start the backend. Flyway applies V2–V22 migrations; V1 is unchanged.
+2. Start the backend. Flyway applies migrations through V28; V1 is unchanged.
    Use a dedicated Silmu database, not an existing cb-portal schema.
 3. Create an ADMIN explicitly with the existing `createUser` command if necessary.
 4. Link that exact JWT login to portal permissions explicitly:
@@ -120,6 +120,58 @@ means the business permission link is unavailable; deploying application code
 does not create or reactivate administrator accounts.
 
 ## Verification
+
+Settlement-to-voucher previews build the allocation memo as `business unit account
+name (user name)`, for both transactions and SMS fees. Original project/content/
+attendee text is not used. Import defaults use the selected account-name override
+when a memo is not explicitly supplied. Explicit memo edits are still supported.
+Saved line memos are exported to column L of the quick-voucher workbook.
+
+V27 stores skipped voucher candidates in `voucher_source_exclusion`, keyed by
+statement and transaction/fee source key. POST `/api/portal/vouchers/settlements/exclusions`
+accepts accountId, month, itemsJson (key/version pairs) and restore. It requires
+ACC-01 CREATE plus VIEW on CB-SET-04/05, matching source import. Both operations
+validate account/month, unique keys and current statement versions under the same
+locks as voucher import. Excluded keys are omitted from candidate counts/pages
+and cannot be imported through a direct request. Restore removes only exclusion
+metadata. Source lines, statement totals and SMS fees remain intact. Audit records
+track EXCLUDE/RESTORE actions. Already-imported rows cannot be excluded/restored.
+
+### Expense documents (EXP-01)
+
+The health-checkup page imports the supplied XLSX roster layout and downloads a
+blank registration template. V28 stores recipient details encrypted and rejects
+invalid or duplicate entries before committing the upload.
+
+The expense menu supports business trip plans, reports and expense claims. V26
+adds the page permissions, encrypted document payloads and encrypted evidence-file
+references. It creates no accounts. VIEW/CREATE/EDIT/DOWNLOAD permissions and active
+JWT accounts are checked by the backend on every request.
+
+`GET/POST /api/portal/expenses` lists/creates documents; GET/PUT `/{id}` reads/updates
+them using a version check. Multipart POST `/{id}/evidence` accepts multiple `files`
+on expense claims. Limits are 20 files, 20 MB each, 40 MB total per document. File
+metadata is scoped to the document, and the existing encrypted private-file store
+cleans new files on a rolled-back transaction. Evidence is uploaded after saving.
+
+GET `/{id}/download` generates the completed template, and `?bundle=true` returns
+the generated file plus all original evidence in a ZIP. GET `/{id}/evidence/{file}`
+downloads an individual proof. Output names use document type, author and the
+explicit document date in YYYYMMDD format. Paths/control characters are removed
+from file names. Accounting vouchers and their XLS exports are separate features.
+
+The supplied legacy Word forms were converted offline into sanitized DOCX templates;
+the server needs no Office installation. Daily rows expand up to 60 entries. The
+expense XLSX preserves the supplied data-sheet layout and logos, supports up to 68
+expense rows, and computes the total. PNG/JPEG evidence is embedded proportionally
+on a proof sheet; PDF and other originals are included in the ZIP. No OCR is performed.
+Sample employee names, claims, hidden data and receipt images were removed from
+shipped templates. The original name-lookup formulas causing #N/A are not carried
+over. Trip references are entered as text; original submitted examples are not seeds.
+
+ExpenseRendererTest reopens generated Office files and checks layout/data, extended
+trip rows, totals, proof images and sanitized template content. PortalIntegrationTest
+covers encryption, versions, validation, batch evidence, scoped downloads and access.
 
 Run `./gradlew test bootJar` with `TEST_DB_URL` pointing to a disposable loopback
 `silmu_test` database. Integration tests are skipped if that guarded URL is absent.

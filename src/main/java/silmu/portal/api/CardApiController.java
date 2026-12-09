@@ -19,6 +19,7 @@ public class CardApiController {
     public record Link(String linkToken){}
     public record Pin(String pin){}
     public record CardContract(long id,String status,int year,Long version){}
+    @GetMapping("/spending") public List<CardStatementService.Usage> spending(HttpServletRequest r){var s=access(r);if(s.contractId()!=null)throw new ResponseStatusException(HttpStatus.FORBIDDEN);return cards.spending(s);}
     private Auth auth(CardSession s,String read){var t=pins.accountTicket(s.userId());return new Auth(tokens.issue(s,read),false,t.language(),s.statementId(),s.contractId(),s.tokenHash().isEmpty(),s.pinVerified());}
     private CardSession access(HttpServletRequest r){return tokens.verify(r.getHeader("Authorization")).session();}
     private void statementScope(CardSession s,long id){if(s.contractId()!=null||(!s.tokenHash().isEmpty()&&s.statementId()!=id))throw new ResponseStatusException(HttpStatus.FORBIDDEN);}
