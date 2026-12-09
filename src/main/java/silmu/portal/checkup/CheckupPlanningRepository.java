@@ -1,0 +1,37 @@
+package silmu.portal.checkup;
+
+import static silmu.portal.checkup.CheckupPlanningModels.*;
+import java.math.BigDecimal;
+import java.util.*;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Repository;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
+
+@Repository
+public class CheckupPlanningRepository {
+    private final JdbcTemplate jdbc;
+    public CheckupPlanningRepository(JdbcTemplate jdbc){this.jdbc=jdbc;}
+    public record Price(Kind kind,BigDecimal cost,BigDecimal price,long version) {}
+    public record StoredRecipient(long id,byte[] details,int registrationYear) {}
+    public record StoredSelection(long id,byte[] payload,long version) {}
+    public List<StoredRecipient> recipients(int year) {
+        return jdbc.query("SELECT id,encrypted_details,checkup_year FROM checkup_recipient WHERE checkup_year=? ORDER BY id DESC",(r,n)->new StoredRecipient(r.getLong(1),r.getBytes(2),r.getInt(3)),year);
+    }
+    public List<Price> prices(int year) {
+        return jdbc.query("SELECT product_kind,cost,price,version FROM checkup_product_price WHERE price_year=?",(r,n)->new Price(Kind.valueOf(r.getString(1)),r.getBigDecimal(2),r.getBigDecimal(3),r.getLong(4)),year);
+    }
+    public List<StoredSelection> selections(int year) {
+        return jdbc.query("SELECT recipient_id,payload,version FROM checkup_selection WHERE checkup_year=?",(r,n)->new StoredSelection(r.getLong(1),r.getBytes(2),r.getLong(3)),year);
+    }
+    public void savePrice(int year,Kind kind,PriceInput input,long actor) {
+        if(input.version()==null)jdbc.update("INSERT INTO checkup_product_price(price_year,product_kind,cost,price,updated_by) VALUES (?,?,?,?,?)",year,kind.name(),input.cost(),input.price(),actor);
+        else if(jdbc.update("UPDATE checkup_product_price SET cost=?,price=?,updated_by=?,updated_at=CURRENT_TIMESTAMP,version=version+1 WHERE price_year=? AND product_kind=? AND version=?",input.cost(),input.price(),actor,year,kind.name(),input.version())!=1)changed();
+    }
+    public void saveSelection(long id,int year,byte[] payload,Long version,long actor) {
+        if(jdbc.queryForList("SELECT id FROM checkup_recipient WHERE id=? AND checkup_year=? FOR UPDATE",Long.class,id,year).isEmpty())throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        if(version==null)jdbc.update("INSERT INTO checkup_selection(recipient_id,checkup_year,payload,updated_by) VALUES (?,?,?,?)",id,year,payload,actor);
+        else if(jdbc.update("UPDATE checkup_selection SET payload=?,updated_by=?,updated_at=CURRENT_TIMESTAMP,version=version+1 WHERE recipient_id=? AND checkup_year=? AND version=?",payload,actor,id,year,version)!=1)changed();
+    }
+    private static void changed(){throw new ResponseStatusException(HttpStatus.CONFLICT,"hc.changed");}
+}

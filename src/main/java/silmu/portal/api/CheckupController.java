@@ -1,6 +1,7 @@
 package silmu.portal.api;
 
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.validation.Valid;
 import java.io.IOException;
 import java.util.*;
 import org.springframework.context.MessageSource;
@@ -17,18 +18,30 @@ public class CheckupController {
     private final PortalActorService actors;
     private final CheckupService service;
     private final MessageSource messages;
-    public CheckupController(PortalActorService actors, CheckupService service, MessageSource messages) {
-        this.actors = actors; this.service = service; this.messages = messages;
+    private final CheckupPlanningService planning;
+    public CheckupController(PortalActorService actors, CheckupService service, MessageSource messages,CheckupPlanningService planning) {
+        this.actors = actors; this.service = service; this.messages = messages;this.planning=planning;
     }
     @GetMapping
-    public ResponseEntity<List<CheckupService.View>> list(Authentication auth) {
+    public ResponseEntity<List<CheckupPlanningModels.Recipient>> list(Authentication auth,@RequestParam(required=false)Integer year) {
         actors.require(auth, "HC-01", PermissionAction.VIEW);
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.list());
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(planning.dashboard(year).rows());
+    }
+    @GetMapping("/dashboard") public ResponseEntity<CheckupPlanningModels.Dashboard> dashboard(Authentication auth,@RequestParam(required=false)Integer year) {
+        actors.require(auth,"HC-01",PermissionAction.VIEW);return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(planning.dashboard(year));
+    }
+    @PutMapping("/products/{kind}") public void price(Authentication auth,@PathVariable CheckupPlanningModels.Kind kind,@RequestParam int year,@Valid @RequestBody CheckupPlanningModels.PriceInput input,HttpServletRequest request) {
+        actors.require(auth,"HC-01",PermissionAction.VIEW);
+        long actor=actors.require(auth,"HC-01",PermissionAction.EDIT);planning.savePrice(year,kind,input,actor,request.getRemoteAddr());
+    }
+    @PutMapping("/{id}/selection") public void selection(Authentication auth,@PathVariable long id,@RequestParam int year,@Valid @RequestBody CheckupPlanningModels.SelectionInput input,HttpServletRequest request) {
+        actors.require(auth,"HC-01",PermissionAction.VIEW);
+        long actor=actors.require(auth,"HC-01",PermissionAction.EDIT);planning.saveSelection(id,year,input,actor,request.getRemoteAddr());
     }
     @PostMapping("/import")
-    public PortalAdminController.Count upload(Authentication auth, @RequestParam MultipartFile file, HttpServletRequest request) throws IOException {
+    public PortalAdminController.Count upload(Authentication auth, @RequestParam MultipartFile file,@RequestParam(required=false)Integer year, HttpServletRequest request) throws IOException {
         long actor = actors.require(auth, "HC-01", PermissionAction.CREATE);
-        return new PortalAdminController.Count(service.upload(file.getOriginalFilename(), file.getBytes(), actor, request.getRemoteAddr()));
+        return new PortalAdminController.Count(service.upload(planning.year(year),file.getOriginalFilename(), file.getBytes(), actor, request.getRemoteAddr()));
     }
     @GetMapping("/import-template")
     public ResponseEntity<byte[]> template(Authentication auth) {

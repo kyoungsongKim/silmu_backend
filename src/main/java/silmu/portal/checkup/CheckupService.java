@@ -32,18 +32,22 @@ public class CheckupService {
         }).toList();
     }
     public int upload(String filename, byte[] content, long actor, String ip) {
+        return upload(java.time.LocalDate.now(java.time.ZoneId.of("Asia/Seoul")).getYear(),filename,content,actor,ip);
+    }
+    public int upload(int year,String filename, byte[] content, long actor, String ip) {
+        if(year<1900||year>9999)throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST,"hc.selectionInvalid");
         var entries = workbook.read(filename, content);
         var hashes = new HashSet<String>();
         for (var entry : entries) {
             var r = entry.recipient();
             try {
                 String hash = crypto.searchHash(json.writeValueAsString(List.of(r.name(), r.birthDate(), r.gender(), r.employeeName(), r.relationship())));
-                if (!hashes.add(hash) || repository.exists(hash)) throw new CheckupWorkbook.Invalid("hc.duplicate", entry.row());
-                repository.insert(hash, crypto.encrypt(json.writeValueAsBytes(r)), actor);
+                if (!hashes.add(hash) || repository.exists(year,hash)) throw new CheckupWorkbook.Invalid("hc.duplicate", entry.row());
+                repository.insert(year,hash, crypto.encrypt(json.writeValueAsBytes(r)), actor);
             } catch (DuplicateKeyException ex) { throw new CheckupWorkbook.Invalid("hc.duplicate", entry.row()); }
             catch (JsonProcessingException ex) { throw new IllegalStateException(ex); }
         }
-        audit.record(actor, "UPLOAD", "checkup_recipient:bulk:" + entries.size(), ip);
+        audit.record(actor, "UPLOAD", "checkup_recipient:"+year+":bulk:" + entries.size(), ip);
         return entries.size();
     }
     public byte[] template() { return workbook.template(); }

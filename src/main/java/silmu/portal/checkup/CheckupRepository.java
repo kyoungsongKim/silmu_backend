@@ -13,10 +13,10 @@ public class CheckupRepository {
         return jdbc.query("SELECT id, encrypted_details FROM checkup_recipient ORDER BY id DESC",
             (rs, row) -> new Stored(rs.getLong(1), rs.getBytes(2)));
     }
-    public boolean exists(String hash) {
-        return jdbc.queryForObject("SELECT COUNT(*) FROM checkup_recipient WHERE identity_hash=?", Long.class, hash) > 0;
+    public boolean exists(int year,String hash) {
+        return jdbc.queryForObject("SELECT COUNT(*) FROM checkup_recipient WHERE checkup_year=? AND identity_hash=?", Long.class, year,hash) > 0;
     }
-    public void insert(String hash, byte[] details, long actor) {
-        jdbc.update("INSERT INTO checkup_recipient(identity_hash,encrypted_details,created_by) VALUES (?,?,?)", hash, details, actor);
+    public void insert(int year,String hash, byte[] details, long actor) {
+        jdbc.update("INSERT INTO checkup_recipient(checkup_year,identity_hash,encrypted_details,created_by) VALUES (?,?,?,?)", year,hash, details, actor);
     }
 }

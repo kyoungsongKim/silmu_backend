@@ -19,7 +19,7 @@ class CheckupServiceTest {
     @Test void storesEncryptedDetailsAndListsOriginalValues() throws Exception {
         assertThat(service.upload("roster.xlsx", CheckupWorkbookTest.file(CheckupWorkbookTest.valid()), 7, "127.0.0.1")).isEqualTo(1);
         var details = ArgumentCaptor.forClass(byte[].class);
-        verify(repository).insert(matches("[0-9a-f]{64}"), details.capture(), eq(7L));
+        verify(repository).insert(anyInt(), matches("[0-9a-f]{64}"), details.capture(), eq(7L));
         assertThat(new String(details.getValue(), java.nio.charset.StandardCharsets.UTF_8)).doesNotContain("01012345678", "19900228");
         when(repository.list()).thenReturn(List.of(new CheckupRepository.Stored(42, details.getValue())));
         var row = service.list().getFirst();
@@ -27,14 +27,14 @@ class CheckupServiceTest {
         assertThat(row.name()).isEqualTo("테스트");
         assertThat(row.birthDate()).isEqualTo("19900228");
         assertThat(row.phone()).isEqualTo("01012345678");
-        verify(audit).record(7L, "UPLOAD", "checkup_recipient:bulk:1", "127.0.0.1");
+        verify(audit).record(7L, "UPLOAD", "checkup_recipient:"+java.time.LocalDate.now(java.time.ZoneId.of("Asia/Seoul")).getYear()+":bulk:1", "127.0.0.1");
     }
     @Test void rejectsExistingRecipientWithoutWritingOrAuditing() throws Exception {
-        when(repository.exists(anyString())).thenReturn(true);
+        when(repository.exists(anyInt(),anyString())).thenReturn(true);
         var file = CheckupWorkbookTest.file(CheckupWorkbookTest.valid());
         assertThatThrownBy(() -> service.upload("roster.xlsx", file, 7, "127.0.0.1"))
             .isInstanceOfSatisfying(CheckupWorkbook.Invalid.class, ex -> { assertThat(ex.key).isEqualTo("hc.duplicate"); assertThat(ex.row).isEqualTo(3); });
-        verify(repository, never()).insert(anyString(), any(), anyLong());
+        verify(repository, never()).insert(anyInt(),anyString(), any(), anyLong());
         verifyNoInteractions(audit);
     }
     @Test void validatesWholeFileBeforeWriting() throws Exception {

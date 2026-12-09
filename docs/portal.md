@@ -1,4 +1,4 @@
-# CB portal migration (0.1.19)
+# CB portal migration (0.1.22)
 
 The business services from cb-portal are exposed as JSON APIs. Administration uses
 the existing Silmu JWT and an active `silmu_users` ADMIN. The Next.js repository
@@ -10,7 +10,7 @@ provides the browser UI; Thymeleaf is used only for email and PDF rendering.
    `CARD_ENCRYPTION_KEY` and `CARD_SEARCH_HASH_KEY` are independent base64-encoded
    32-byte secrets. Keep them stable and backed up: changing them makes existing
    encrypted card/account numbers, attachments, and links unreadable or unmatchable.
-2. Start the backend. Flyway applies migrations through V28; V1 is unchanged.
+2. Start the backend. Flyway applies migrations through V31; V1 is unchanged.
    Use a dedicated Silmu database, not an existing cb-portal schema.
 3. Create an ADMIN explicitly with the existing `createUser` command if necessary.
 4. Link that exact JWT login to portal permissions explicitly:
@@ -183,3 +183,88 @@ set `SILMU_E2E_USER_ID`, `SILMU_E2E_FILES` and the isolated `DB_*`/card keys, th
 `./gradlew preparePortalBrowser`. The fixture tool rejects non-loopback/non-test
 databases. `portalBrowserLinks` exposes synthetic `@example.invalid` links only
 to local test files. Neither command runs on application startup.
+
+## CB payment resolutions
+
+V29 adds CB-PAY-01 under CB cards. GET `/api/portal/payment-resolutions` returns
+all registered card accounts, including suspended/closed registrations, grouped
+by canonical bank and account number. A shared account appears once with all its
+registered user names and business units. The response is not cached.
+
+The amount-only screen calculates whole-won totals. POST `/download/resolution`
+and `/download/transfer` under that endpoint accept a date, catalog fingerprint,
+and selected account IDs/fingerprints with positive whole-won amounts (15 digits
+maximum). Generation requires VIEW, CREATE and DOWNLOAD; the server resolves bank
+and account data from registration, rejects duplicates/stale catalogs, and audits
+viewing and downloads without recording account numbers in audit targets.
+
+The resolution workbook reproduces the supplied title, approval boxes, grey grouped
+headers, business units, account rows, author, date and total; empty amounts remain
+blank. The bank workbook retains the supplied nine-column input schema, description
+and bank-code sheets, with sample input and personal document metadata removed.
+Only positive selected amounts are transferred to the input sheet. Bank codes and
+account numbers are text to preserve leading zeros. Optional bank-description fields
+respect the template's MS949 byte limits. Recipient is fixed to (주)캐스트이즈 as
+in the reference image. Unknown bank names must be corrected in basic information.
+
+Both XLSX files are generated on demand and named form_author_YYYYMMDD.xlsx. This
+page does not persist drafts. PaymentWorkbookTest reopens both workbooks and checks
+schema, exact amounts, leading zeros, optional text limits and print layout;
+PortalIntegrationTest covers registrations, duplicate accounts, inactive accounts,
+stale details, invalid amounts, unsupported banks, permissions and disabled users.
+
+## Annual health-checkup planning
+
+V30 adds annual BASIC/ADVANCED product cost and sale prices, with optimistic
+versions, and encrypted individual selections keyed by recipient/year. ADDITIONAL
+has no shared price: each person receives independent cost and sale amounts.
+Prices are not seeded or copied between years. Editing a product recalculates
+existing selections for that same year. Zero is an explicit valid price; unknown
+prices remain null. Negative margins are retained. All monetary response fields
+are decimal strings to preserve whole-won precision in browser totals.
+
+GET `/api/portal/checkups/dashboard?year=2026` returns products, people and summary
+counts/cost/sale/margin. GET `/checkups?year=2026` remains an array compatible with
+the roster response and now includes the selected plan and computed amounts.
+PUT `/checkups/products/{BASIC|ADVANCED}?year=2026` accepts cost, price and version;
+PUT `/checkups/{id}/selection?year=2026` accepts kinds, additionalCost,
+additionalPrice and version. First saves use a null/omitted version; updates use
+the returned version. VIEW and EDIT grants are required to save, and active JWT
+administrator checks apply. A missing VIEW cannot be bypassed with EDIT alone.
+
+People are counted once per registered recipient, regardless of how many products
+are selected. Planned people have a nonempty plan. Legacy import text is retained
+in its registration year until explicitly replaced or cleared. Exact supported
+product labels can be priced; unknown text or missing prices produces an unpriced
+warning and null overall money totals, rather than implying free checkups. Legacy
+plans do not automatically carry into future years. Selections remain separate
+for every year; the encrypted original roster is preserved.
+
+CheckupPlanningServiceTest covers multi-product totals, individual extras, zero
+and negative margins, missing configuration, legacy plans, year isolation and
+large exact totals. PortalIntegrationTest verifies actual MariaDB persistence,
+encryption, price recalculation, independent years, clearing plans, input limits,
+optimistic conflicts, page grants and disabled accounts.
+
+## Checkup history and annual roster imports
+
+V31 scopes the imported roster itself by checkup_year and identity hash. The same
+person may be imported in several years without replacing contact details, original
+plan text or financial selections in another year. Same-year duplicates reject the
+whole import. Existing rows are assigned their creation year. Any preexisting
+selection for another year receives a copied encrypted annual roster row and its
+selection foreign key is remapped, preserving payload and version. The default
+current-year column value keeps the preceding backend slot compatible during a
+rolling switch; all new imports supply the year explicitly.
+
+POST `/api/portal/checkups/import?year=2024` uses the selected history year; omitting
+the year keeps current-year behavior. Dashboard/list requests return only that
+year's roster. Per-person updates require both the recipient ID and matching year,
+so guessing an ID from another year's screen cannot modify it. Product prices and
+selection amounts continue to be scoped by year. No historical data is seeded.
+
+Integration tests import the same synthetic person into 2024, 2025 and 2026, verify
+isolated headcounts/plans/amounts, reject repeat imports and cross-year updates, and
+check that 2027 remains empty. V31 was also exercised on a disposable V30 database
+with an existing cross-year selection; both annual encrypted snapshots, selection
+payload, version and remapped ID were checked before removing that test fixture.

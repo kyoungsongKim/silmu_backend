@@ -35,6 +35,133 @@ class PortalIntegrationTest {
     @Autowired SettlementRepository db;@Autowired SecretCrypto crypto;@Autowired ContractWorkflowService contracts;@Autowired CardApiTokens cardTokens;
     @Autowired org.springframework.context.ApplicationContext context;
     String login,authorization;long actor;
+    JsonNode checkupDashboard(int year)throws Exception{return json.readTree(mvc.perform(get("/api/portal/checkups/dashboard").param("year",Integer.toString(year)).header("Authorization",authorization)).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store")).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));}
+    void checkupPut(String path,int year,Object form,int expected)throws Exception{mvc.perform(put("/api/portal/checkups"+path).param("year",Integer.toString(year)).header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(form))).andExpect(status().is(expected));}
+    @Test void annualCheckupPricesMultiSelectionsAndPersonalAmountsRecalculateExactTotals()throws Exception {
+        var values=CheckupWorkbookTest.valid();values[4]="기본검진";
+        context.getBean(silmu.portal.checkup.CheckupService.class).upload(2026,"roster.xlsx",CheckupWorkbookTest.file(values),actor,"127.0.0.1");
+        values[0]="두번째";values[1]="19910101";
+        context.getBean(silmu.portal.checkup.CheckupService.class).upload(2026,"roster.xlsx",CheckupWorkbookTest.file(values),actor,"127.0.0.1");
+        jdbc.update("UPDATE checkup_recipient SET created_at='2026-01-02 00:00:00' WHERE created_by=?",actor);
+        var initial=checkupDashboard(2026);long first=initial.path("rows").get(0).path("id").asLong(),second=initial.path("rows").get(1).path("id").asLong();
+        checkupPut("/products/BASIC",2026,Map.of("cost","100000","price","180000"),200);
+        checkupPut("/products/ADVANCED",2026,Map.of("cost","200000","price","300000"),200);
+        checkupPut("/"+first+"/selection",2026,Map.of("kinds",List.of("BASIC","ADVANCED","ADDITIONAL"),"additionalCost","25000","additionalPrice","45000"),200);
+        checkupPut("/"+second+"/selection",2026,Map.of("kinds",List.of("BASIC","ADDITIONAL"),"additionalCost","5000","additionalPrice","20000"),200);
+        var result=checkupDashboard(2026);assertThat(result.path("totals").path("people").asInt()).isEqualTo(2);assertThat(result.path("totals").path("plannedPeople").asInt()).isEqualTo(2);
+        assertThat(result.path("totals").path("totalCost").asText()).isEqualTo("430000");assertThat(result.path("totals").path("totalPrice").asText()).isEqualTo("725000");assertThat(result.path("totals").path("margin").asText()).isEqualTo("295000");
+        assertThat(result.path("rows").get(0).path("plannedCheckup").asText()).isEqualTo("기본검진, 고급검진, 추가검진");
+        mvc.perform(get("/api/portal/checkups").param("year","2026").header("Authorization",authorization)).andExpect(jsonPath("$[0].plannedCheckup").value("기본검진, 고급검진, 추가검진"));
+        byte[] stored=jdbc.queryForObject("SELECT payload FROM checkup_selection WHERE recipient_id=? AND checkup_year=2026",byte[].class,first);
+        assertThat(new String(stored,StandardCharsets.UTF_8)).doesNotContain("25000","45000","ADDITIONAL");
+        assertThat(crypto.decryptText(stored)).contains("25000","45000");
+        checkupPut("/products/BASIC",2026,Map.of("cost","110000","price","210000","version",0),200);
+        assertThat(checkupDashboard(2026).path("totals").path("margin").asText()).isEqualTo("335000");
+        checkupPut("/products/BASIC",2027,Map.of("cost","200000","price","500000"),200);
+        checkupPut("/"+first+"/selection",2027,Map.of("kinds",List.of("BASIC")),404);
+        context.getBean(silmu.portal.checkup.CheckupService.class).upload(2027,"roster.xlsx",CheckupWorkbookTest.file(values),actor,"127.0.0.1");
+        long future=checkupDashboard(2027).path("rows").get(0).path("id").asLong();
+        checkupPut("/"+future+"/selection",2027,Map.of("kinds",List.of("BASIC")),200);
+        assertThat(checkupDashboard(2027).path("totals").path("totalPrice").asText()).isEqualTo("500000");
+        assertThat(checkupDashboard(2026).path("totals").path("totalPrice").asText()).isEqualTo("785000");
+        checkupPut("/"+first+"/selection",2026,Map.of("kinds",List.of(),"version",0),200);
+        assertThat(checkupDashboard(2026).path("totals").path("plannedPeople").asInt()).isEqualTo(1);
+        assertThat(checkupDashboard(2026).path("totals").path("totalPrice").asText()).isEqualTo("230000");
+    }
+    @Test void checkupPlanningValidatesPricesPersonalAmountsVersionsAndCurrentPermissions()throws Exception {
+        var values=CheckupWorkbookTest.valid();values[4]="기본검진";
+        context.getBean(silmu.portal.checkup.CheckupService.class).upload(2026,"roster.xlsx",CheckupWorkbookTest.file(values),actor,"127.0.0.1");
+        long id=checkupDashboard(2026).path("rows").get(0).path("id").asLong();
+        checkupPut("/"+id+"/selection",2026,Map.of("kinds",List.of("BASIC")),200);
+        var pending=checkupDashboard(2026);assertThat(pending.path("totals").path("unpricedPeople").asInt()).isEqualTo(1);assertThat(pending.path("totals").path("margin").isNull()).isTrue();
+        checkupPut("/products/BASIC",2026,Map.of("cost","0","price","0"),200);
+        assertThat(checkupDashboard(2026).path("totals").path("totalPrice").asText()).isEqualTo("0");
+        checkupPut("/products/BASIC",2026,Map.of("cost","1","price","2"),409);
+        checkupPut("/products/BASIC",2026,Map.of("cost","1","price","2","version",0),200);
+        checkupPut("/products/BASIC",2026,Map.of("cost","1","price","2","version",0),409);
+        checkupPut("/products/ADDITIONAL",2026,Map.of("cost","1","price","2"),400);
+        for(String value:List.of("-1","1.5","1000000000000000"))checkupPut("/products/ADVANCED",2026,Map.of("cost",value,"price","2"),400);
+        checkupPut("/"+id+"/selection",2026,Map.of("kinds",List.of("ADDITIONAL"),"additionalPrice","100","version",0),400);
+        checkupPut("/"+id+"/selection",2026,Map.of("kinds",List.of("BASIC","BASIC"),"version",0),400);
+        checkupPut("/"+id+"/selection",2026,Map.of("kinds",List.of()),409);
+        checkupPut("/"+id+"/selection",1899,Map.of("kinds",List.of()),400);
+        checkupPut("/"+Long.MAX_VALUE+"/selection",2026,Map.of("kinds",List.of()),404);
+        jdbc.update("UPDATE admin_user SET role_group_id=(SELECT id FROM role_group WHERE code='VIEWER') WHERE id=?",actor);em.clear();
+        checkupDashboard(2026);
+        checkupPut("/products/BASIC",2026,Map.of("cost","1","price","2","version",1),403);
+        checkupPut("/"+id+"/selection",2026,Map.of("kinds",List.of(),"version",0),403);
+        jdbc.update("UPDATE page_permission SET can_view=FALSE,can_edit=TRUE WHERE page_id=(SELECT id FROM page WHERE page_code='HC-01') AND role_group_id=(SELECT id FROM role_group WHERE code='VIEWER')");em.clear();
+        checkupPut("/products/BASIC",2026,Map.of("cost","1","price","2","version",1),403);
+        checkupPut("/"+id+"/selection",2026,Map.of("kinds",List.of(),"version",0),403);
+        mvc.perform(get("/api/portal/checkups/dashboard")).andExpect(status().isUnauthorized());
+        jdbc.update("UPDATE silmu_users SET enabled=FALSE WHERE id=?",login);em.clear();
+        mvc.perform(get("/api/portal/checkups/dashboard").header("Authorization",authorization)).andExpect(status().isUnauthorized());
+    }
+    @Test void historyImportsAreScopedToTheChosenYearAndCrossYearEditsAreRejected()throws Exception {
+        var values=CheckupWorkbookTest.valid();values[4]="기본검진";
+        for(int year:List.of(2024,2025,2026)) {
+            mvc.perform(multipart("/api/portal/checkups/import").file(new MockMultipartFile("file","roster.xlsx","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",CheckupWorkbookTest.file(values))).param("year",Integer.toString(year)).header("Authorization",authorization))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.count").value(1));
+            assertThat(checkupDashboard(year).path("totals").path("people").asInt()).isEqualTo(1);
+        }
+        assertThat(checkupDashboard(2027).path("rows")).isEmpty();
+        var row2024=checkupDashboard(2024).path("rows").get(0);var row2026=checkupDashboard(2026).path("rows").get(0);
+        assertThat(row2024.path("id").asLong()).isNotEqualTo(row2026.path("id").asLong());
+        checkupPut("/"+row2024.path("id").asLong()+"/selection",2024,Map.of("kinds",List.of("ADDITIONAL"),"additionalCost","10000","additionalPrice","15000"),200);
+        assertThat(checkupDashboard(2024).path("totals").path("margin").asText()).isEqualTo("5000");
+        assertThat(checkupDashboard(2026).path("rows").get(0).path("plannedCheckup").asText()).isEqualTo("기본검진");
+        checkupPut("/"+row2024.path("id").asLong()+"/selection",2026,Map.of("kinds",List.of("ADVANCED"),"version",0),404);
+        mvc.perform(multipart("/api/portal/checkups/import").file(new MockMultipartFile("file","again.xlsx","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",CheckupWorkbookTest.file(values))).param("year","2024").header("Authorization",authorization))
+            .andExpect(status().isBadRequest()).andExpect(jsonPath("$.row").value(3));
+        assertThat(checkupDashboard(2024).path("totals").path("people").asInt()).isEqualTo(1);
+        mvc.perform(multipart("/api/portal/checkups/import").file(new MockMultipartFile("file","invalid.xlsx","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",CheckupWorkbookTest.file(values))).param("year","10000").header("Authorization",authorization)).andExpect(status().isBadRequest());
+    }
+    @Test void paymentResolutionsUseRegisteredAccountsRejectStaleDetailsAndEnforceExportPermissions()throws Exception {
+        mvc.perform(get("/api/portal/payment-resolutions")).andExpect(status().isUnauthorized());
+        var form=member("Payment A","payment-a@example.invalid","4000000000009801");form.put("bankName","신한은행");form.put("accountNo","0012340000001");
+        long owner=postJson("/api/portal/users",form,authorization).path("id").asLong();
+        var duplicate=member("Payment B","payment-b@example.invalid","4000000000009802");duplicate.put("bankName","신한");duplicate.put("accountNo","0012340000001");
+        postJson("/api/portal/users",duplicate,authorization);
+        var other=member("Payment C","payment-c@example.invalid","4000000000009803");other.put("bankName","KB국민은행");other.put("accountNo","0000000000000012");
+        postJson("/api/portal/users",other,authorization);
+        jdbc.update("UPDATE card SET status='SUSPENDED' WHERE card_user_id=?",owner);em.clear();
+        var options=json.readTree(mvc.perform(get("/api/portal/payment-resolutions").header("Authorization",authorization))
+            .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store")).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));
+        var matches=new ArrayList<JsonNode>();options.path("accounts").forEach(a->{if(a.path("accountNo").asText().equals("0012340000001"))matches.add(a);});
+        assertThat(matches).hasSize(1);var account=matches.getFirst();assertThat(account.path("name").asText()).contains("Payment A","Payment B");
+        var amount=new HashMap<String,Object>();amount.put("id",account.path("id").asLong());amount.put("fingerprint",account.path("fingerprint").asText());amount.put("amount","7000000");
+        var input=new HashMap<String,Object>();input.put("date","2026-12-09");input.put("fingerprint",options.path("fingerprint").asText());input.put("lines",List.of(amount));
+        for(String kind:List.of("resolution","transfer")) {
+            var response=mvc.perform(post("/api/portal/payment-resolutions/download/"+kind).header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(input)))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store")).andReturn().getResponse();
+            assertThat(response.getHeader("Content-Disposition")).contains("20261209.xlsx");
+            try(var wb=new org.apache.poi.xssf.usermodel.XSSFWorkbook(new java.io.ByteArrayInputStream(response.getContentAsByteArray()))) {
+                if(kind.equals("transfer")){var sheet=wb.getSheet("입력정보");assertThat(sheet.getLastRowNum()).isEqualTo(1);assertThat(sheet.getRow(1).getCell(1).getStringCellValue()).isEqualTo("0012340000001");assertThat(sheet.getRow(1).getCell(3).getNumericCellValue()).isEqualTo(7000000);}
+                else assertThat(wb.getSheetAt(0).getRow(7).getCell(9).getStringCellValue()).isEqualTo("₩7,000,000");
+            }
+        }
+        for(String invalid:List.of("-1","0","1.5","1000000000000000")) {
+            amount.put("amount",invalid);mvc.perform(post("/api/portal/payment-resolutions/download/transfer").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(input))).andExpect(status().isBadRequest());
+        }
+        amount.put("amount","7000000");input.put("lines",List.of(amount,amount));
+        mvc.perform(post("/api/portal/payment-resolutions/download/transfer").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(input))).andExpect(status().isBadRequest());
+        input.put("lines",List.of(amount));amount.put("id",Long.MAX_VALUE);
+        mvc.perform(post("/api/portal/payment-resolutions/download/transfer").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(input))).andExpect(status().isConflict());
+        amount.put("id",account.path("id").asLong());
+        jdbc.update("UPDATE admin_user SET role_group_id=(SELECT id FROM role_group WHERE code='VIEWER') WHERE id=?",actor);em.clear();
+        mvc.perform(get("/api/portal/payment-resolutions").header("Authorization",authorization)).andExpect(status().isOk());
+        mvc.perform(post("/api/portal/payment-resolutions/download/transfer").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(input))).andExpect(status().isForbidden());
+        jdbc.update("UPDATE admin_user SET role_group_id=(SELECT id FROM role_group WHERE code='SUPER_ADMIN') WHERE id=?",actor);
+        jdbc.update("UPDATE card SET bank_name='국민은행' WHERE card_user_id=?",owner);em.clear();
+        mvc.perform(post("/api/portal/payment-resolutions/download/transfer").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(input))).andExpect(status().isConflict());
+        jdbc.update("UPDATE card SET bank_name='Unknown bank' WHERE card_user_id=?",owner);em.clear();
+        var changed=json.readTree(mvc.perform(get("/api/portal/payment-resolutions").header("Authorization",authorization)).andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));
+        input.put("fingerprint",changed.path("fingerprint").asText());
+        for(var a:changed.path("accounts"))if(a.path("id").asLong()==account.path("id").asLong())amount.put("fingerprint",a.path("fingerprint").asText());
+        mvc.perform(post("/api/portal/payment-resolutions/download/transfer").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(input))).andExpect(status().isBadRequest());
+        jdbc.update("UPDATE silmu_users SET enabled=FALSE WHERE id=?",login);em.clear();
+        mvc.perform(get("/api/portal/payment-resolutions").header("Authorization",authorization)).andExpect(status().isUnauthorized());
+    }
     @Test void checkupRosterImportsEncryptedDataAndEnforcesPermissions() throws Exception {
         mvc.perform(get("/api/portal/checkups")).andExpect(status().isUnauthorized());
         mvc.perform(get("/api/portal/checkups/import-template").header("Authorization", authorization))
