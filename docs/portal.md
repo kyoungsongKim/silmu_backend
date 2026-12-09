@@ -1,4 +1,4 @@
-# CB portal migration (0.1.22)
+# CB portal migration (0.1.23)
 
 The business services from cb-portal are exposed as JSON APIs. Administration uses
 the existing Silmu JWT and an active `silmu_users` ADMIN. The Next.js repository
@@ -10,7 +10,7 @@ provides the browser UI; Thymeleaf is used only for email and PDF rendering.
    `CARD_ENCRYPTION_KEY` and `CARD_SEARCH_HASH_KEY` are independent base64-encoded
    32-byte secrets. Keep them stable and backed up: changing them makes existing
    encrypted card/account numbers, attachments, and links unreadable or unmatchable.
-2. Start the backend. Flyway applies migrations through V31; V1 is unchanged.
+2. Start the backend. Flyway applies migrations through V32; V1 is unchanged.
    Use a dedicated Silmu database, not an existing cb-portal schema.
 3. Create an ADMIN explicitly with the existing `createUser` command if necessary.
 4. Link that exact JWT login to portal permissions explicitly:
@@ -268,3 +268,33 @@ isolated headcounts/plans/amounts, reject repeat imports and cross-year updates,
 check that 2027 remains empty. V31 was also exercised on a disposable V30 database
 with an existing cross-year selection; both annual encrypted snapshots, selection
 payload, version and remapped ID were checked before removing that test fixture.
+
+## Optional roster fields, editing and export
+
+Every roster value is optional. Completely empty data rows are ignored; nonempty
+birth dates, gender and mobile numbers keep their existing format validation.
+Employee name and relationship may be supplied independently. New templates omit
+the required-field asterisks and imports accept both new and legacy headers.
+Incomplete name/birth/gender identities receive separate opaque hashes, preventing
+unrelated partial rows from being merged or rejected as the same person. Complete
+identities continue to use the existing annual duplicate protection.
+
+V32 adds the roster details version. PUT `/api/portal/checkups/{id}/details?year=2024`
+accepts version, name, birthDate, gender, phone, employeeName and relationship. VIEW
+and EDIT are required. Rows are locked and versioned; another year's ID is rejected,
+all six values may be cleared, and the encrypted payload/identity hash are updated
+together. Existing planned checkups and personal additional amounts are preserved
+and remain editable through the selection endpoint. Completing an identity that
+would duplicate another recipient is rejected without overwriting either row.
+
+GET `/api/portal/checkups/export?year=2024` requires VIEW and DOWNLOAD. It emits the
+selected year's current roster in the import layout, including the effective saved
+planned-checkup text. Empty fields stay empty, DOB/phone are text, and names beginning
+with '=' remain literal text. The filename is 건강검진명단_year_YYYYMMDD.xlsx. It is a
+current roster export, not the original uploaded binary. The response is no-store;
+audit targets contain year/count/IDs without personal details.
+
+Unit and MariaDB integration tests cover missing fields, independent relationship
+values, partial duplicate rows, old headers, safe export/reimport, metadata editing,
+encryption, stale edits, completed duplicate identities, cross-year access, retained
+selections and download/edit permissions.

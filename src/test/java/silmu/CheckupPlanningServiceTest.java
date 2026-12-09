@@ -15,7 +15,7 @@ class CheckupPlanningServiceTest {
     private final CheckupPlanningRepository repository=mock(CheckupPlanningRepository.class);
     private final SecretCrypto crypto=new SecretCrypto(Base64.getEncoder().encodeToString(new byte[32]),Base64.getEncoder().encodeToString(new byte[32]));
     private final ObjectMapper json=new ObjectMapper();
-    private final CheckupPlanningService service=new CheckupPlanningService(repository,crypto,json,mock(AuditService.class),Clock.fixed(Instant.parse("2026-12-09T00:00:00Z"),ZoneId.of("Asia/Seoul")));
+    private final CheckupPlanningService service=new CheckupPlanningService(repository,crypto,json,mock(AuditService.class),Clock.fixed(Instant.parse("2026-12-09T00:00:00Z"),ZoneId.of("Asia/Seoul")),new CheckupWorkbook());
     private byte[] encrypted(Object value)throws Exception{return crypto.encrypt(json.writeValueAsBytes(value));}
     private CheckupPlanningRepository.StoredRecipient person(long id,String plan)throws Exception{return new CheckupPlanningRepository.StoredRecipient(id,encrypted(new CheckupRecipient("Person "+id,"19900228","여","01012345678",plan,"","")),2026);}
     private CheckupPlanningRepository.StoredSelection selection(long id,List<Kind> kinds,String cost,String price)throws Exception{return new CheckupPlanningRepository.StoredSelection(id,encrypted(new Selection(kinds,cost==null?null:new BigDecimal(cost),price==null?null:new BigDecimal(price))),0);}

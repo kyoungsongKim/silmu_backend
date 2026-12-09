@@ -19,7 +19,7 @@ public final class CheckupPlanningModels {
     public record Selection(List<Kind> kinds,BigDecimal additionalCost,BigDecimal additionalPrice) {}
     public record Recipient(long id,String name,String birthDate,String gender,String phone,String plannedCheckup,
         String employeeName,String relationship,List<Kind> kinds,String additionalCost,String additionalPrice,
-        Long version,boolean priced,String totalCost,String totalPrice,String margin) {}
+        Long version,boolean priced,String totalCost,String totalPrice,String margin,long detailsVersion) {}
     public record Totals(long people,long plannedPeople,long unpricedPeople,String totalCost,String totalPrice,String margin) {}
     public record Dashboard(int year,List<Product> products,List<Recipient> rows,Totals totals) {}
 }

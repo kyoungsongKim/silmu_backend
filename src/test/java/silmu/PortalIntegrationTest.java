@@ -35,6 +35,45 @@ class PortalIntegrationTest {
     @Autowired SettlementRepository db;@Autowired SecretCrypto crypto;@Autowired ContractWorkflowService contracts;@Autowired CardApiTokens cardTokens;
     @Autowired org.springframework.context.ApplicationContext context;
     String login,authorization;long actor;
+    @Test void optionalRosterDetailsCanBeEditedAndExportedWithinTheirYearWithoutLosingSelections()throws Exception {
+        byte[] bytes;
+        try(var wb=new org.apache.poi.xssf.usermodel.XSSFWorkbook(new java.io.ByteArrayInputStream(CheckupWorkbookTest.file("부분 입력")));var out=new java.io.ByteArrayOutputStream()){
+            wb.getSheetAt(0).createRow(3).createCell(6).setCellValue("직원만 입력");wb.write(out);bytes=out.toByteArray();}
+        mvc.perform(multipart("/api/portal/checkups/import").file(new MockMultipartFile("file","partial.xlsx","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",bytes)).param("year","2024").header("Authorization",authorization)).andExpect(status().isOk()).andExpect(jsonPath("$.count").value(2));
+        var initial=checkupDashboard(2024);long id=initial.path("rows").get(1).path("id").asLong(),other=initial.path("rows").get(0).path("id").asLong();
+        assertThat(initial.path("rows").get(1).path("birthDate").asText()).isEmpty();
+        checkupPut("/products/BASIC",2024,Map.of("cost","100","price","200"),200);
+        checkupPut("/"+id+"/selection",2024,Map.of("kinds",List.of("BASIC")),200);
+        var details=Map.of("version",0,"name","수정 검진자","birthDate","19900228","gender","F","phone","010-1234-5678","employeeName","","relationship","배우자");
+        checkupPut("/"+id+"/details",2024,details,200);
+        var updated=checkupDashboard(2024).path("rows").get(1);
+        assertThat(updated.path("name").asText()).isEqualTo("수정 검진자");assertThat(updated.path("gender").asText()).isEqualTo("여");
+        assertThat(updated.path("phone").asText()).isEqualTo("01012345678");assertThat(updated.path("detailsVersion").asLong()).isEqualTo(1);
+        assertThat(updated.path("plannedCheckup").asText()).isEqualTo("기본검진");assertThat(updated.path("margin").asText()).isEqualTo("100");
+        byte[] encrypted=jdbc.queryForObject("SELECT encrypted_details FROM checkup_recipient WHERE id=?",byte[].class,id);
+        assertThat(new String(encrypted,StandardCharsets.UTF_8)).doesNotContain("01012345678","19900228","수정 검진자");
+        context.getBean(silmu.portal.checkup.CheckupService.class).upload(2025,"other.xlsx",CheckupWorkbookTest.file("다른 연도"),actor,"127.0.0.1");
+        var file=mvc.perform(get("/api/portal/checkups/export").param("year","2024").header("Authorization",authorization)).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store")).andReturn().getResponse();
+        assertThat(org.springframework.http.ContentDisposition.parse(file.getHeader("Content-Disposition")).getFilename()).matches("건강검진명단_2024_[0-9]{8}\\.xlsx");
+        try(var wb=new org.apache.poi.xssf.usermodel.XSSFWorkbook(new java.io.ByteArrayInputStream(file.getContentAsByteArray()))){var sheet=wb.getSheetAt(0);assertThat(sheet.getLastRowNum()).isEqualTo(3);
+            assertThat(sheet.getRow(3).getCell(1).getStringCellValue()).isEqualTo("수정 검진자");
+            assertThat(sheet.getRow(3).getCell(4).getStringCellValue()).isEqualTo("01012345678");
+            assertThat(sheet.getRow(3).getCell(5).getStringCellValue()).isEqualTo("기본검진");
+            assertThat(sheet.getRow(2).getCell(6).getStringCellValue()).isEqualTo("직원만 입력");
+        }
+        checkupPut("/"+id+"/details",2024,details,409);
+        checkupPut("/"+id+"/details",2025,details,404);
+        checkupPut("/"+other+"/details",2024,details,400);
+        assertThat(checkupDashboard(2024).path("rows").get(0).path("detailsVersion").asLong()).isZero();
+        checkupPut("/"+id+"/details",2024,Map.of("version",1,"name","","birthDate","","gender","","phone","","employeeName","","relationship",""),200);
+        var cleared=checkupDashboard(2024).path("rows").get(1);assertThat(cleared.path("name").asText()).isEmpty();assertThat(cleared.path("plannedCheckup").asText()).isEqualTo("기본검진");
+        jdbc.update("UPDATE admin_user SET role_group_id=(SELECT id FROM role_group WHERE code='VIEWER') WHERE id=?",actor);em.clear();
+        checkupPut("/"+id+"/details",2024,details,403);
+        mvc.perform(get("/api/portal/checkups/export").param("year","2024").header("Authorization",authorization)).andExpect(status().isOk());
+        jdbc.update("UPDATE page_permission SET can_download=FALSE WHERE page_id=(SELECT id FROM page WHERE page_code='HC-01') AND role_group_id=(SELECT id FROM role_group WHERE code='VIEWER')");em.clear();
+        mvc.perform(get("/api/portal/checkups/export").param("year","2024").header("Authorization",authorization)).andExpect(status().isForbidden());
+        mvc.perform(get("/api/portal/checkups/export")).andExpect(status().isUnauthorized());
+    }
     JsonNode checkupDashboard(int year)throws Exception{return json.readTree(mvc.perform(get("/api/portal/checkups/dashboard").param("year",Integer.toString(year)).header("Authorization",authorization)).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store")).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));}
     void checkupPut(String path,int year,Object form,int expected)throws Exception{mvc.perform(put("/api/portal/checkups"+path).param("year",Integer.toString(year)).header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(form))).andExpect(status().is(expected));}
     @Test void annualCheckupPricesMultiSelectionsAndPersonalAmountsRecalculateExactTotals()throws Exception {

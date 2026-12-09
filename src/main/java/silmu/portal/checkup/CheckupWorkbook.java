@@ -11,8 +11,8 @@ import org.springframework.stereotype.Component;
 
 @Component
 public class CheckupWorkbook {
-    public static final List<String> HEADERS = List.of("No", "*검진자명(실명기재)", "*검진자 생년월일(8자리)",
-        "*검진자 성별", "*검진자 휴대폰번호", "*예정검진(미확정)", "*직원명", "*관계");
+    public static final List<String> HEADERS = List.of("No", "검진자명(실명기재)", "검진자 생년월일(8자리)",
+        "검진자 성별", "검진자 휴대폰번호", "예정검진(미확정)", "직원명", "관계");
     public static class Invalid extends RuntimeException {
         public final String key;
         public final int row;
@@ -27,7 +27,7 @@ public class CheckupWorkbook {
             if (sheet == null) sheet = wb.getSheetAt(0);
             var format = new DataFormatter(Locale.KOREA);
             for (int c = 0; c < HEADERS.size(); c++)
-                if (!text(sheet.getRow(1), c, format).equals(HEADERS.get(c))) throw new Invalid("hc.headers", 2);
+                if (!text(sheet.getRow(1), c, format).replaceFirst("^\\*", "").equals(HEADERS.get(c))) throw new Invalid("hc.headers", 2);
             var result = new ArrayList<Entry>();
             for (var row : sheet) {
                 if (row.getRowNum() < 2) continue;
@@ -40,26 +40,10 @@ public class CheckupWorkbook {
                     var cell = row.getCell(c);
                     if (cell != null && cell.getCellType() == CellType.FORMULA) throw new Invalid("hc.values", number);
                 }
-                for (int c = 0; c < 5; c++) if (values[c].isBlank()) throw new Invalid("hc.required", number);
-                for (String v : values) if (v.length() > 100) throw new Invalid("hc.values", number);
-                try {
-                    var birthCell = row.getCell(2);
-                    if (birthCell != null && birthCell.getCellType() == CellType.NUMERIC && DateUtil.isCellDateFormatted(birthCell))
-                        values[1] = birthCell.getLocalDateTimeCellValue().toLocalDate().format(DateTimeFormatter.BASIC_ISO_DATE);
-                    if (!values[1].matches("[0-9]{8}")) throw new IllegalArgumentException();
-                    var date = LocalDate.parse(values[1], DateTimeFormatter.BASIC_ISO_DATE);
-                    if (date.isAfter(LocalDate.now(java.time.ZoneId.of("Asia/Seoul")))) throw new IllegalArgumentException();
-                } catch (RuntimeException ex) { throw new Invalid("hc.birth", number); }
-                values[2] = switch (values[2].toUpperCase(Locale.ROOT)) {
-                    case "남", "남자", "남성", "M", "MALE" -> "남";
-                    case "여", "여자", "여성", "F", "FEMALE" -> "여";
-                    default -> throw new Invalid("hc.gender", number);
-                };
-                values[3] = values[3].replaceAll("[\\s()-]", "");
-                if (values[3].matches("1[016789][0-9]{7,8}")) values[3] = "0" + values[3];
-                if (!values[3].matches("01[016789][0-9]{7,8}")) throw new Invalid("hc.phone", number);
-                if (values[5].isBlank() != values[6].isBlank()) throw new Invalid("hc.relationship", number);
-                result.add(new Entry(number, new CheckupRecipient(values[0], values[1], values[2], values[3], values[4], values[5], values[6])));
+                var birthCell = row.getCell(2);
+                if (birthCell != null && birthCell.getCellType() == CellType.NUMERIC && DateUtil.isCellDateFormatted(birthCell))
+                    values[1] = birthCell.getLocalDateTimeCellValue().toLocalDate().format(DateTimeFormatter.BASIC_ISO_DATE);
+                result.add(new Entry(number, normalize(new CheckupRecipient(values[0], values[1], values[2], values[3], values[4], values[5], values[6]),number)));
             }
             if (result.isEmpty()) throw new Invalid("hc.empty", 0);
             return result;
@@ -68,6 +52,28 @@ public class CheckupWorkbook {
     }
     private String text(Row row, int column, DataFormatter format) {
         return row == null ? "" : format.formatCellValue(row.getCell(column)).trim();
+    }
+    public CheckupRecipient normalize(CheckupRecipient recipient,int row) {
+        String[] v={recipient.name(),recipient.birthDate(),recipient.gender(),recipient.phone(),recipient.plannedCheckup(),recipient.employeeName(),recipient.relationship()};
+        for(int i=0;i<v.length;i++){v[i]=Objects.toString(v[i],"").trim();if(v[i].length()>100)throw new Invalid("hc.values",row);}
+        if(!v[1].isBlank())try{
+            if(!v[1].matches("[0-9]{8}"))throw new IllegalArgumentException();
+            if(LocalDate.parse(v[1],DateTimeFormatter.BASIC_ISO_DATE).isAfter(LocalDate.now(java.time.ZoneId.of("Asia/Seoul"))))throw new IllegalArgumentException();
+        }catch(RuntimeException ex){throw new Invalid("hc.birth",row);}
+        v[2]=switch(v[2].toUpperCase(Locale.ROOT)){case ""->"";case "남","남자","남성","M","MALE"->"남";case "여","여자","여성","F","FEMALE"->"여";default->throw new Invalid("hc.gender",row);};
+        v[3]=v[3].replaceAll("[\\s()-]","");
+        if(v[3].matches("1[016789][0-9]{7,8}"))v[3]="0"+v[3];
+        if(!v[3].isBlank()&&!v[3].matches("01[016789][0-9]{7,8}"))throw new Invalid("hc.phone",row);
+        return new CheckupRecipient(v[0],v[1],v[2],v[3],v[4],v[5],v[6]);
+    }
+    public byte[] export(List<CheckupRecipient> recipients) {
+        try(var wb=new XSSFWorkbook(new ByteArrayInputStream(template()));var out=new ByteArrayOutputStream()) {
+            var sheet=wb.getSheetAt(0);var style=wb.createCellStyle();style.setDataFormat(wb.createDataFormat().getFormat("@"));int index=2;
+            for(var r:recipients){var row=sheet.createRow(index);row.createCell(0).setCellValue(index-1);index++;
+                String[] values={r.name(),r.birthDate(),r.gender(),r.phone(),r.plannedCheckup(),r.employeeName(),r.relationship()};
+                for(int c=0;c<values.length;c++){var cell=row.createCell(c+1);cell.setCellStyle(style);cell.setCellValue(values[c]);}}
+            wb.write(out);return out.toByteArray();
+        }catch(IOException ex){throw new UncheckedIOException(ex);}
     }
     public byte[] template() {
         try (var wb = new XSSFWorkbook(); var out = new ByteArrayOutputStream()) {

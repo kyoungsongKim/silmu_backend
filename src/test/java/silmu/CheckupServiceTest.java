@@ -41,11 +41,19 @@ class CheckupServiceTest {
         byte[] file;
         try (var wb = new org.apache.poi.xssf.usermodel.XSSFWorkbook(new java.io.ByteArrayInputStream(CheckupWorkbookTest.file(CheckupWorkbookTest.valid())));
              var out = new java.io.ByteArrayOutputStream()) {
-            wb.getSheetAt(0).createRow(3).createCell(1).setCellValue("필수값 누락");
+            wb.getSheetAt(0).createRow(3).createCell(4).setCellValue("전화번호 형식 오류");
             wb.write(out); file = out.toByteArray();
         }
         assertThatThrownBy(() -> service.upload("roster.xlsx", file, 7, "127.0.0.1"))
             .isInstanceOfSatisfying(CheckupWorkbook.Invalid.class, ex -> assertThat(ex.row).isEqualTo(4));
         verifyNoInteractions(repository, audit);
+    }
+    @Test void incompleteRowsRemainDistinctUntilIdentityCanBeDetermined()throws Exception {
+        byte[] file;
+        try(var wb=new org.apache.poi.xssf.usermodel.XSSFWorkbook(new java.io.ByteArrayInputStream(CheckupWorkbookTest.file("부분 입력")));var out=new java.io.ByteArrayOutputStream()){
+            wb.getSheetAt(0).createRow(3).createCell(1).setCellValue("부분 입력");wb.write(out);file=out.toByteArray();}
+        assertThat(service.upload(2024,"roster.xlsx",file,7,"127.0.0.1")).isEqualTo(2);
+        var hashes=ArgumentCaptor.forClass(String.class);verify(repository,times(2)).insert(eq(2024),hashes.capture(),any(),eq(7L));
+        assertThat(hashes.getAllValues()).doesNotHaveDuplicates();
     }
 }

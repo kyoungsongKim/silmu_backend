@@ -13,10 +13,12 @@ public class CheckupPlanningRepository {
     private final JdbcTemplate jdbc;
     public CheckupPlanningRepository(JdbcTemplate jdbc){this.jdbc=jdbc;}
     public record Price(Kind kind,BigDecimal cost,BigDecimal price,long version) {}
-    public record StoredRecipient(long id,byte[] details,int registrationYear) {}
+    public record StoredRecipient(long id,byte[] details,int registrationYear,long detailsVersion) {
+        public StoredRecipient(long id,byte[] details,int registrationYear){this(id,details,registrationYear,0);}
+    }
     public record StoredSelection(long id,byte[] payload,long version) {}
     public List<StoredRecipient> recipients(int year) {
-        return jdbc.query("SELECT id,encrypted_details,checkup_year FROM checkup_recipient WHERE checkup_year=? ORDER BY id DESC",(r,n)->new StoredRecipient(r.getLong(1),r.getBytes(2),r.getInt(3)),year);
+        return jdbc.query("SELECT id,encrypted_details,checkup_year,version FROM checkup_recipient WHERE checkup_year=? ORDER BY id DESC",(r,n)->new StoredRecipient(r.getLong(1),r.getBytes(2),r.getInt(3),r.getLong(4)),year);
     }
     public List<Price> prices(int year) {
         return jdbc.query("SELECT product_kind,cost,price,version FROM checkup_product_price WHERE price_year=?",(r,n)->new Price(Kind.valueOf(r.getString(1)),r.getBigDecimal(2),r.getBigDecimal(3),r.getLong(4)),year);

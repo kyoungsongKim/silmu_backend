@@ -46,7 +46,7 @@ class CheckupWorkbookTest {
         }
     }
     @ParameterizedTest
-    @CsvSource({"0,'',hc.required", "1,19900230,hc.birth", "1,900228,hc.birth", "1,29900101,hc.birth", "2,X,hc.gender", "3,12345,hc.phone", "4,'',hc.required", "5,직원,hc.relationship", "6,배우자,hc.relationship"})
+    @CsvSource({"1,19900230,hc.birth", "1,900228,hc.birth", "1,29900101,hc.birth", "2,X,hc.gender", "3,12345,hc.phone"})
     void rejectsInvalidFieldWithRowNumber(int column, String value, String key) throws Exception {
         var values = valid(); values[column] = value;
         var bytes = file(values);
@@ -69,5 +69,26 @@ class CheckupWorkbookTest {
     @Test void rejectsCorruptAndUnsupportedFiles() {
         assertThatThrownBy(() -> reader.read("roster.xlsx", new byte[]{1, 2})).isInstanceOf(CheckupWorkbook.Invalid.class);
         assertThatThrownBy(() -> reader.read("roster.csv", new byte[]{1, 2})).isInstanceOf(CheckupWorkbook.Invalid.class);
+    }
+    @ParameterizedTest @org.junit.jupiter.params.provider.ValueSource(ints={0,1,2,3,4,5,6})
+    void acceptsMissingValuesInEveryColumn(int column)throws Exception {
+        var values=valid();values[column]="";assertThat(reader.read("roster.xlsx",file(values))).hasSize(1);
+    }
+    @Test void acceptsOnlyOneFieldAndIndependentEmployeeOrRelationshipValues()throws Exception {
+        assertThat(reader.read("roster.xlsx",file("","","","","","직원","")).getFirst().recipient().employeeName()).isEqualTo("직원");
+        assertThat(reader.read("roster.xlsx",file("","","","","","","배우자")).getFirst().recipient().relationship()).isEqualTo("배우자");
+    }
+    @Test void acceptsLegacyRequiredMarkersAndExportsEditableTextCells()throws Exception {
+        try(var wb=new XSSFWorkbook(new ByteArrayInputStream(file(valid())));var out=new ByteArrayOutputStream()) {
+            for(int c=1;c<8;c++)wb.getSheetAt(0).getRow(1).getCell(c).setCellValue("*"+CheckupWorkbook.HEADERS.get(c));wb.write(out);
+            assertThat(reader.read("old.xlsx",out.toByteArray())).hasSize(1);
+        }
+        var person=new silmu.portal.checkup.CheckupRecipient("=SUM(1,2)","19900228","여","01001234567","기본검진","","");
+        byte[] output=reader.export(java.util.List.of(person));
+        try(var wb=new XSSFWorkbook(new ByteArrayInputStream(output))){var row=wb.getSheetAt(0).getRow(2);
+            assertThat(row.getCell(1).getCellType()).isEqualTo(org.apache.poi.ss.usermodel.CellType.STRING);
+            assertThat(row.getCell(4).getStringCellValue()).isEqualTo("01001234567");
+            assertThat(wb.getSheetAt(0).getRow(1).getCell(1).getStringCellValue()).doesNotStartWith("*");}
+        assertThat(reader.read("download.xlsx",output).getFirst().recipient()).isEqualTo(person);
     }
 }
