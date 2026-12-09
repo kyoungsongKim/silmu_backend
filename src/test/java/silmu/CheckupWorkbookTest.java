@@ -20,6 +20,19 @@ class CheckupWorkbookTest {
         }
     }
     static String[] valid() { return new String[]{"테스트", "19900228", "여", "010-1234-5678", "종합검진", "", ""}; }
+    @ParameterizedTest @org.junit.jupiter.params.provider.ValueSource(strings={"1996.01.01","1996-01-01","19960101","1996.01-01"})
+    void normalizesBirthSeparators(String value)throws Exception {
+        var values=valid();values[1]=value;values[3]="010.1234.5678";
+        var recipient=reader.read("roster.xlsx",file(values)).getFirst().recipient();assertThat(recipient.birthDate()).isEqualTo("19960101");assertThat(recipient.phone()).isEqualTo("01012345678");
+    }
+    @Test void formattedExportsReimportToTheSameCanonicalData()throws Exception {
+        var person=new silmu.portal.checkup.CheckupRecipient("테스트","19960101","여","0161234567","기본검진","","");
+        for(var birth:CheckupWorkbook.OutputFormat.values())for(var phone:CheckupWorkbook.OutputFormat.values()) {
+            var rows=reader.read("download.xlsx",reader.export(java.util.List.of(person),birth,phone));assertThat(rows.getFirst().recipient()).isEqualTo(person);
+        }
+        assertThat(CheckupWorkbook.phone("0161234567",CheckupWorkbook.OutputFormat.DASH)).isEqualTo("016-123-4567");
+        assertThat(CheckupWorkbook.birth("",CheckupWorkbook.OutputFormat.DOT)).isEmpty();
+    }
     @Test void importsProvidedTwoHeaderLayoutAndSkipsBlankFormattedRows() throws Exception {
         var result = reader.read("대상자.XLSX", file(valid()));
         assertThat(result).hasSize(1);
@@ -80,7 +93,7 @@ class CheckupWorkbookTest {
     }
     @Test void acceptsLegacyRequiredMarkersAndExportsEditableTextCells()throws Exception {
         try(var wb=new XSSFWorkbook(new ByteArrayInputStream(file(valid())));var out=new ByteArrayOutputStream()) {
-            for(int c=1;c<8;c++)wb.getSheetAt(0).getRow(1).getCell(c).setCellValue("*"+CheckupWorkbook.HEADERS.get(c));wb.write(out);
+            for(int c=1;c<8;c++)wb.getSheetAt(0).getRow(1).getCell(c).setCellValue("*"+CheckupWorkbook.HEADERS.get(c));wb.getSheetAt(0).getRow(1).getCell(2).setCellValue("*검진자 생년월일(8자리)");wb.write(out);
             assertThat(reader.read("old.xlsx",out.toByteArray())).hasSize(1);
         }
         var person=new silmu.portal.checkup.CheckupRecipient("=SUM(1,2)","19900228","여","01001234567","기본검진","","");

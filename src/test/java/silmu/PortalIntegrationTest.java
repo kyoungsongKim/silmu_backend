@@ -35,6 +35,23 @@ class PortalIntegrationTest {
     @Autowired SettlementRepository db;@Autowired SecretCrypto crypto;@Autowired ContractWorkflowService contracts;@Autowired CardApiTokens cardTokens;
     @Autowired org.springframework.context.ApplicationContext context;
     String login,authorization;long actor;
+    @Test void checkupDatesAndPhonesAcceptSeparatorsAndExportIndependentFormats()throws Exception {
+        var values=CheckupWorkbookTest.valid();values[1]="1996.01.01";values[3]="010.1234.5678";
+        var upload=new MockMultipartFile("file","formatted.xlsx","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",CheckupWorkbookTest.file(values));
+        mvc.perform(multipart("/api/portal/checkups/import").file(upload).param("year","2024").header("Authorization",authorization)).andExpect(status().isOk());
+        var row=checkupDashboard(2024).path("rows").get(0);long id=row.path("id").asLong();
+        assertThat(row.path("birthDate").asText()).isEqualTo("19960101");assertThat(row.path("phone").asText()).isEqualTo("01012345678");
+        values[1]="19960101";values[3]="010-1234-5678";
+        mvc.perform(multipart("/api/portal/checkups/import").file(new MockMultipartFile("file","duplicate.xlsx","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",CheckupWorkbookTest.file(values))).param("year","2024").header("Authorization",authorization)).andExpect(status().isBadRequest());
+        checkupPut("/"+id+"/details",2024,Map.of("version",0,"name","테스트","birthDate","1996-01-01","gender","여","phone","010.1234.5678","employeeName","","relationship",""),200);
+        String[] names={"DOT","DASH","PLAIN"},births={"1996.01.01","1996-01-01","19960101"},phones={"010.1234.5678","010-1234-5678","01012345678"};
+        for(int b=0;b<3;b++)for(int p=0;p<3;p++) {
+            byte[] bytes=mvc.perform(get("/api/portal/checkups/export").param("year","2024").param("birthFormat",names[b]).param("phoneFormat",names[p]).header("Authorization",authorization)).andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray();
+            try(var wb=new org.apache.poi.xssf.usermodel.XSSFWorkbook(new java.io.ByteArrayInputStream(bytes))){var exported=wb.getSheetAt(0).getRow(2);assertThat(exported.getCell(2).getStringCellValue()).isEqualTo(births[b]);assertThat(exported.getCell(4).getStringCellValue()).isEqualTo(phones[p]);}
+        }
+        mvc.perform(get("/api/portal/checkups/export").param("year","2024").param("birthFormat","UNKNOWN").header("Authorization",authorization)).andExpect(status().isBadRequest());
+        assertThat(checkupDashboard(2024).path("rows").get(0).path("birthDate").asText()).isEqualTo("19960101");
+    }
     @Test void optionalRosterDetailsCanBeEditedAndExportedWithinTheirYearWithoutLosingSelections()throws Exception {
         byte[] bytes;
         try(var wb=new org.apache.poi.xssf.usermodel.XSSFWorkbook(new java.io.ByteArrayInputStream(CheckupWorkbookTest.file("부분 입력")));var out=new java.io.ByteArrayOutputStream()){
@@ -57,7 +74,7 @@ class PortalIntegrationTest {
         assertThat(org.springframework.http.ContentDisposition.parse(file.getHeader("Content-Disposition")).getFilename()).matches("건강검진명단_2024_[0-9]{8}\\.xlsx");
         try(var wb=new org.apache.poi.xssf.usermodel.XSSFWorkbook(new java.io.ByteArrayInputStream(file.getContentAsByteArray()))){var sheet=wb.getSheetAt(0);assertThat(sheet.getLastRowNum()).isEqualTo(3);
             assertThat(sheet.getRow(3).getCell(1).getStringCellValue()).isEqualTo("수정 검진자");
-            assertThat(sheet.getRow(3).getCell(4).getStringCellValue()).isEqualTo("01012345678");
+            assertThat(sheet.getRow(3).getCell(4).getStringCellValue()).isEqualTo("010-1234-5678");
             assertThat(sheet.getRow(3).getCell(5).getStringCellValue()).isEqualTo("기본검진");
             assertThat(sheet.getRow(2).getCell(6).getStringCellValue()).isEqualTo("직원만 입력");
         }

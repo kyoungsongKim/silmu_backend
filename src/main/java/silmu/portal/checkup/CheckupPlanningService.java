@@ -49,10 +49,10 @@ public class CheckupPlanningService {
         audit.record(actor,"EDIT","checkup_product:"+year+":"+kind.name(),ip);
     }
     public record Export(String name,byte[] bytes) {}
-    public Export export(Integer selectedYear,long actor,String ip) {
+    public Export export(Integer selectedYear,CheckupWorkbook.OutputFormat birthFormat,CheckupWorkbook.OutputFormat phoneFormat,long actor,String ip) {
         var data=dashboard(selectedYear);
         var rows=data.rows().stream().map(r->new CheckupRecipient(r.name(),r.birthDate(),r.gender(),r.phone(),r.plannedCheckup(),r.employeeName(),r.relationship())).toList();
-        byte[] bytes=workbook.export(rows);audit.record(actor,"DOWNLOAD","checkup_recipient:"+data.year()+":count:"+rows.size(),ip);
+        byte[] bytes=workbook.export(rows,birthFormat,phoneFormat);audit.record(actor,"DOWNLOAD","checkup_recipient:"+data.year()+":count:"+rows.size(),ip);
         return new Export("건강검진명단_"+data.year()+"_"+LocalDate.now(clock).format(java.time.format.DateTimeFormatter.BASIC_ISO_DATE)+".xlsx",bytes);
     }
     public void saveSelection(long id,int selectedYear,SelectionInput input,long actor,String ip) {

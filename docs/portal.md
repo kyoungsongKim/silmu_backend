@@ -1,4 +1,4 @@
-# CB portal migration (0.1.23)
+# CB portal migration (0.1.24)
 
 The business services from cb-portal are exposed as JSON APIs. Administration uses
 the existing Silmu JWT and an active `silmu_users` ADMIN. The Next.js repository
@@ -298,3 +298,22 @@ Unit and MariaDB integration tests cover missing fields, independent relationshi
 values, partial duplicate rows, old headers, safe export/reimport, metadata editing,
 encryption, stale edits, completed duplicate identities, cross-year access, retained
 selections and download/edit permissions.
+
+## Birth-date and mobile separators
+
+Imports and metadata edits ignore dots/hyphens in birth dates and mobile numbers,
+then validate and store canonical digits as before. Thus 1996.01.01, 1996-01-01 and
+19960101 share the same identity hash. Existing data requires no migration or rehash.
+New templates use the birth-date label without the misleading eight-digit suffix;
+legacy headers containing that suffix and required asterisks remain accepted.
+
+GET `/api/portal/checkups/export` accepts independent `birthFormat` and `phoneFormat`
+query parameters: DOT, DASH or PLAIN, with DASH as the API default. They only affect
+XLSX text cells; stored data, headcounts, amounts and identity keys do not change.
+Both 010 four-digit middle groups and legacy three-digit middle groups are preserved.
+Blank optional values stay blank. The file can be reimported using any combination
+of the supported output formats. Unknown format names return a bad request.
+
+Workbook and MariaDB tests check accepted separators, calendar validity, canonical
+identity/duplicate behavior, metadata edits, all nine export combinations, leading
+zeros, legacy phone grouping and export/reimport without data changes.
