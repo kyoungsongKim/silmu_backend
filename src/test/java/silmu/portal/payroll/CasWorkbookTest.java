@@ -42,4 +42,29 @@ class CasWorkbookTest {
         assertThat(CasImportService.replace(new Values(List.of(),BigDecimal.ONE),Category.PREVIOUS,0,Part.AMOUNT,new BigDecimal("300")).annual()).isEqualByComparingTo("300");
         assertThat(CasImportService.normalizeName(" Ｈong\u00a0길 동 ")).isEqualTo("hong길동");
     }
+    @Test void dateColumnsReadCommonTextExcelSerialsAndCachedFormulasWithoutEvaluatingThem()throws Exception {
+        for(boolean legacy:List.of(false,true))try(Workbook book=legacy?new HSSFWorkbook():new XSSFWorkbook()) {
+            var row=book.createSheet().createRow(0);var cell=row.createCell(0);
+            for(String text:List.of("2026-1-15","2026.01.15","2026/1/15","20260115","1/15","1.15","2026년 1월 15일")) {
+                cell.setCellValue(text);assertThat(CasWorkbook.date(cell,2026)).isEqualTo(java.time.LocalDate.of(2026,1,15));
+            }
+            cell.setCellValue(20260115);assertThat(CasWorkbook.date(cell,2026).getMonthValue()).isEqualTo(1);
+            cell.setCellValue(java.time.LocalDate.of(2026,2,15));assertThat(CasWorkbook.date(cell,2026).getMonthValue()).isEqualTo(2);
+            cell.setCellFormula("DATE(2026,3,15)");book.getCreationHelper().createFormulaEvaluator().evaluateFormulaCell(cell);cell.setCellFormula("DATE(2030,12,31)");assertThat(CasWorkbook.date(cell,2026)).isEqualTo(java.time.LocalDate.of(2026,3,15));
+        }
+        try(var book=new XSSFWorkbook()) {
+            if(!book.getCTWorkbook().isSetWorkbookPr())book.getCTWorkbook().addNewWorkbookPr();book.getCTWorkbook().getWorkbookPr().setDate1904(true);
+            var cell=book.createSheet().createRow(0).createCell(0);cell.setCellValue(java.time.LocalDate.of(2026,4,7));assertThat(CasWorkbook.date(cell,2026)).isEqualTo(java.time.LocalDate.of(2026,4,7));
+        }
+    }
+    @Test void invalidDatesAndDifferentYearsAreNotSilentlyAssignedToAMonth()throws Exception {
+        try(var book=new XSSFWorkbook()) {
+            var cell=book.createSheet().createRow(0).createCell(0);
+            for(String text:List.of("","날짜","2026-2-29","2/30","2026-13-1","1","2026-1-15~2026-1-31")) {
+                cell.setCellValue(text);assertThatThrownBy(()->CasWorkbook.date(cell,2026)).isInstanceOf(org.springframework.web.server.ResponseStatusException.class).satisfies(ex->assertThat(((org.springframework.web.server.ResponseStatusException)ex).getReason()).isEqualTo("cas.date"));
+            }
+            cell.setCellValue("2025-12-31");assertThatThrownBy(()->CasWorkbook.date(cell,2026)).isInstanceOf(org.springframework.web.server.ResponseStatusException.class).satisfies(ex->assertThat(((org.springframework.web.server.ResponseStatusException)ex).getReason()).isEqualTo("cas.dateYear"));
+            assertThatThrownBy(()->CasWorkbook.date(null,2026)).isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        }
+    }
 }

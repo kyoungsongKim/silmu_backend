@@ -21,12 +21,13 @@ public final class CasImportModels {
         @NotNull @Size(max=100) List<@NotNull @Min(0) Integer> amountColumns,
         @Min(0) Integer codeColumn,@Min(0) Integer agencyColumn,@NotNull Category category,
         @Min(0) @Max(12) int month,@NotNull Part part,@NotNull @Size(max=10000) List<@NotNull @Valid Choice> choices,
-        @Size(min=1,max=12) List<@NotNull @Valid MonthColumns> monthColumns) {
+        @Size(min=1,max=12) List<@NotNull @Valid MonthColumns> monthColumns,@Min(0) Integer dateColumn) {
+        public Mapping(String ticket,int sheet,int startRow,int endRow,int nameColumn,List<Integer> amountColumns,Integer codeColumn,Integer agencyColumn,Category category,int month,Part part,List<Choice> choices,List<MonthColumns> monthColumns){this(ticket,sheet,startRow,endRow,nameColumn,amountColumns,codeColumn,agencyColumn,category,month,part,choices,monthColumns,null);}
         public Mapping(String ticket,int sheet,int startRow,int endRow,int nameColumn,List<Integer> amountColumns,Integer codeColumn,Integer agencyColumn,Category category,int month,Part part,List<Choice> choices){this(ticket,sheet,startRow,endRow,nameColumn,amountColumns,codeColumn,agencyColumn,category,month,part,choices,null);}
     }
     public record PersonOption(long id,String code,String name,String agency) {}
     public record MatchRow(int row,String name,String amount,boolean included,String status,Long personId,
-        List<Long> candidates,String targetCode,String reason) {}
+        List<Long> candidates,String targetCode,String reason,Integer month) {}
     public record MonthChange(int month,String beforeAmount,String afterAmount,String beforeExtra,String afterExtra) {}
     public record Change(String code,String name,String agency,int sourceRows,boolean created,String before,String after,List<MonthChange> months) {}
     public record Preview(String ticket,long version,int year,Category category,int month,Part part,
@@ -37,5 +38,5 @@ public final class CasImportModels {
     public record Confirm(@NotBlank @Pattern(regexp="[A-Za-z0-9_-]{43}") String ticket,@NotNull @PositiveOrZero Long version) {}
     public record Count(int count) {}
     public record ImportedMonth(int month,BigDecimal amount,BigDecimal extra) {}
-    public record InputRow(int row,String name,String code,String agency,BigDecimal amount,String error,List<ImportedMonth> months) {}
+    public record InputRow(int row,String name,String code,String agency,BigDecimal amount,String error,List<ImportedMonth> months,Integer month) {}
 }

@@ -608,6 +608,36 @@ class PortalIntegrationTest {
         input.put("category","SALARY");input.put("monthColumns",List.of(Map.of("month",1,"extraColumn",2)));
         mvc.perform(post("/api/portal/payroll/import/preview").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(input))).andExpect(status().isBadRequest());
     }
+    @Test void datesGroupCasPayAndRetirementRowsByPersonAndMonthWhilePreservingOtherValues()throws Exception {
+        for(var category:List.of(silmu.portal.payroll.CasModels.Category.CAS,silmu.portal.payroll.CasModels.Category.SALARY,silmu.portal.payroll.CasModels.Category.RETIREMENT)) {
+            long person=postJson("/api/portal/payroll/people?year=2026",Map.of("code","DATES-"+category,"name","날짜 "+category,"agency","A"),authorization).path("id").asLong();
+            var seed=json.valueToTree(casValues(category,"77",category.dual()?"7":null));((com.fasterxml.jackson.databind.node.ObjectNode)seed.path("months").get(2)).put("amount","333");
+            mvc.perform(put("/api/portal/payroll/people/"+person+"/"+category+"?year=2026").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("values",seed)))).andExpect(status().isOk());
+            var upload=casUpload(new String[][]{{"날짜","이름","금액","수당"},{"2026.1.15","날짜 "+category,"100","10"},{"2026-02-01","날짜 "+category,"200","20"},{"1/27","날짜 "+category,"50","5"}});
+            var input=casMapping(upload,4,category.name(),0,List.of());input.put("dateColumn",0);input.put("part",category.dual()?"EXTRA":"AMOUNT");var preview=postJson("/api/portal/payroll/import/preview",input,authorization);
+            assertThat(preview.path("problems").asInt()).isZero();assertThat(preview.path("rows").get(1).path("month").asInt()).isEqualTo(1);assertThat(preview.path("rows").get(2).path("month").asInt()).isEqualTo(2);assertThat(preview.path("changes").get(0).path("months").size()).isEqualTo(2);
+            postJson("/api/portal/payroll/import/confirm",Map.of("ticket",upload.path("ticket").asText(),"version",preview.path("version").asLong()),authorization);
+            var result=mvc.perform(get("/api/portal/payroll/people/"+person+"/"+category+"?year=2026").header("Authorization",authorization)).andExpect(status().isOk()).andReturn();var months=json.readTree(result.getResponse().getContentAsString()).path("values").path("months");
+            assertThat(months.get(0).path(category.dual()?"extra":"amount").asText()).isEqualTo("165");assertThat(months.get(1).path(category.dual()?"extra":"amount").asText()).isEqualTo("220");assertThat(months.get(2).path("amount").asText()).isEqualTo("333");if(category.dual())assertThat(months.get(0).path("amount").asText()).isEqualTo("77");
+        }
+    }
+    @Test void datedImportGroupsNewNamesAndRequiresInvalidAndWrongYearRowsToBeExcluded()throws Exception {
+        var upload=casUpload(new String[][]{{"2026-1-1","새 날짜 이름","100","0"},{"2/1","새 날짜 이름","200","0"},{"2025-1-1","새 날짜 이름","300","0"},{"2026-2-30","새 날짜 이름","400","0"}});
+        var input=casMapping(upload,4,"CAS",0,List.of());input.put("dateColumn",0);var preview=postJson("/api/portal/payroll/import/preview",input,authorization);
+        assertThat(preview.path("creates").asInt()).isEqualTo(1);assertThat(preview.path("rows").get(0).path("targetCode").asText()).isEqualTo(preview.path("rows").get(1).path("targetCode").asText());assertThat(preview.path("problems").asInt()).isEqualTo(2);assertThat(preview.path("rows").get(2).path("reason").asText()).isEqualTo("cas.dateYear");assertThat(preview.path("rows").get(3).path("reason").asText()).isEqualTo("cas.date");
+        mvc.perform(post("/api/portal/payroll/import/confirm").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("ticket",upload.path("ticket").asText(),"version",preview.path("version").asLong())))).andExpect(status().isBadRequest());
+        input.put("choices",List.of(Map.of("row",3,"included",false,"create",false),Map.of("row",4,"included",false,"create",false)));var valid=postJson("/api/portal/payroll/import/preview",input,authorization);
+        postJson("/api/portal/payroll/import/confirm",Map.of("ticket",upload.path("ticket").asText(),"version",valid.path("version").asLong()),authorization);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM cas_person WHERE settlement_year=2026",Integer.class)).isEqualTo(1);
+        long id=jdbc.queryForObject("SELECT id FROM cas_person WHERE settlement_year=2026",Long.class);
+        mvc.perform(get("/api/portal/payroll/people/"+id+"/CAS?year=2026").header("Authorization",authorization)).andExpect(status().isOk()).andExpect(jsonPath("$.values.months[0].amount").value("100")).andExpect(jsonPath("$.values.months[1].amount").value("200")).andExpect(jsonPath("$.total").value("300"));
+    }
+    @Test void dateColumnMustBeDistinctAndOnlyAppliesToMonthlyImportCategories()throws Exception {
+        var upload=casUpload(new String[][]{{"2026-1-1","검증","100","20"}});var input=casMapping(upload,1,"CAS",0,List.of());
+        for(int column:List.of(1,2,9)){input.put("dateColumn",column);mvc.perform(post("/api/portal/payroll/import/preview").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(input))).andExpect(status().isBadRequest());}
+        input.put("dateColumn",0);input.put("category","PENSION");mvc.perform(post("/api/portal/payroll/import/preview").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(input))).andExpect(status().isBadRequest());
+        input.put("category","CAS");input.put("monthColumns",List.of(Map.of("month",1,"amountColumn",2)));mvc.perform(post("/api/portal/payroll/import/preview").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(input))).andExpect(status().isBadRequest());
+    }
     Map<String,Object> casValues(silmu.portal.payroll.CasModels.Category category,String amount,String extra) {
         if(category==silmu.portal.payroll.CasModels.Category.PREVIOUS)return Map.of("months",List.of(),"annual",amount);
         return Map.of("months",java.util.stream.IntStream.rangeClosed(1,12).mapToObj(month->{var value=new HashMap<String,Object>();value.put("month",month);value.put("amount",month==1?amount:"0");if(category.dual())value.put("extra",month==1?extra:"0");return value;}).toList());
