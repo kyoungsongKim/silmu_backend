@@ -136,6 +136,17 @@ public class StatementService {
         s.lateWaived=true;s.waiverReason=reason;s.waivedBy=actor;s.waivedAt=LocalDateTime.now(clock);
         audit.record(actor,"WAIVE","settlement:"+id,ip);
     }
+    public record ComposedTarget(long id,String name,String unit,String month,String due,String token,List<String> emails) {}
+    public ComposedTarget prepareComposedMail(long id) {
+        var s=db.lock(Statement.class,id);var user=db.get(Member.class,s.cardUserId);
+        if(!"ACTIVE".equals(user.status))bad("cb.state");
+        if(s.tokenEnc==null||s.tokenExpiresAt==null||s.tokenExpiresAt.isBefore(LocalDateTime.now(clock))) {
+            String token=crypto.token();s.tokenHash=SecretCrypto.digest(token);s.tokenEnc=crypto.encryptText(token);
+            s.tokenExpiresAt=LocalDateTime.now(clock).plusDays(integer("settlement.link_valid_days"));
+        }
+        db.flush();
+        return new ComposedTarget(s.id,user.name,db.get(Unit.class,user.businessUnitId).name,s.yearMonth,s.dueAt==null?"":s.dueAt.format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))+" KST",crypto.decryptText(s.tokenEnc),silmu.portal.mail.RecipientEmails.recipients(user.email,user.additionalEmails));
+    }
     public void send(long id,long actor,String ip) {
         var s=db.lock(Statement.class,id);if(!"ACTIVE".equals(db.get(Member.class,s.cardUserId).status))bad("cb.state");queue(s,"MANUAL","manual:"+s.id+":"+UUID.randomUUID(),actor);
         audit.record(actor,"SEND","settlement:"+id,ip);

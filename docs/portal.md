@@ -10,7 +10,7 @@ provides the browser UI; Thymeleaf is used only for email and PDF rendering.
    `CARD_ENCRYPTION_KEY` and `CARD_SEARCH_HASH_KEY` are independent base64-encoded
    32-byte secrets. Keep them stable and backed up: changing them makes existing
    encrypted card/account numbers, attachments, and links unreadable or unmatchable.
-2. Start the backend. Flyway applies migrations through V35; V1 is unchanged.
+2. Start the backend. Flyway applies migrations through V36; V1 is unchanged.
    Use a dedicated Silmu database, not an existing cb-portal schema.
 3. Create an ADMIN explicitly with the existing `createUser` command if necessary.
 4. Link that exact JWT login to portal permissions explicitly:
@@ -366,3 +366,25 @@ Different filters combine with AND. Catalog IDs include archived products.
 Name, employee, relation, plan, date and phone text are searched case-insensitively.
 Totals and internal costs are recalculated from matched recipients; exports use
 the same filters. No filter retains the complete annual view.
+
+## Composed menu mail
+
+V36 adds menu-scoped recipient books (HEALTHCARE, CAS), immutable mail requests
+and links to the existing mail_log outbox. STATEMENTS uses active statement
+users? primary/additional emails. No contacts or messages are seeded. Endpoints
+under /api/portal/message-mail/{STATEMENTS|HEALTHCARE|CAS} expose options,
+contacts, send, history and delivery retry/cancel, using each page?s VIEW, EDIT
+and SEND permissions. No SEND permission is granted automatically.
+Subjects/bodies and recipient snapshots are frozen per request; body and
+snapshots are encrypted. Request UUID plus canonical payload hash provides
+idempotency per requesting actor. Different payloads cannot reuse the same key.
+Up to 1,000 recipients and 5,000 expanded addresses are accepted atomically.
+Each address has an independent delivery row. The existing dispatcher and
+scheduler handle SMTP and retries. Registered addresses and active recipients
+are rechecked at dispatch; removed or changed contacts are not delivered.
+Statement messages renew expired links and expand name, month, unit, due and
+link placeholders. Other menus support name replacement and no automatic
+patient/payroll attachments. Text is HTML-escaped; no raw HTML is accepted.
+Old statement deliveries are parsed to editable plain text and secret URLs are
+replaced with link placeholders. Their original audit records remain unchanged.
+Integration verification uses silmu_test and mock JavaMailSender only.

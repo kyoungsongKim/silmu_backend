@@ -100,7 +100,9 @@ public class SettlementMailService {
             long attempt=attempt(id,claimTime);
             try {
                 if(!activeRecipient(job))throw new RecipientInactiveException();
-                var link=links.status();if(!link.ready())throw new LinkException(link.code());
+                if(job.get("portal_request_id")==null||job.get("settlement_id")!=null) {
+                    var link=links.status();if(!link.ready())throw new LinkException(link.code());
+                }
                 var message=sender.createMimeMessage();var helper=new MimeMessageHelper(message,job.get("attachment_path")!=null,"UTF-8");
                 helper.setFrom(from);helper.setTo((String)job.get("to_email"));helper.setSubject((String)job.get("subject"));
                 String body=crypto.decryptText((byte[])job.get("body_enc"));
@@ -129,6 +131,11 @@ public class SettlementMailService {
     private static class LinkException extends RuntimeException {LinkException(String code){super(code);}}
     private static class RecipientInactiveException extends RuntimeException {}
     private boolean activeRecipient(Map<String,Object> job) {
+        if(job.get("portal_request_id")!=null) {
+            if(job.get("settlement_id")!=null)return jdbc.query("SELECT u.email,u.additional_emails FROM settlement s JOIN card_user u ON u.id=s.card_user_id WHERE s.id=? AND u.status='ACTIVE'",
+                (r,n)->RecipientEmails.recipients(r.getString(1),r.getString(2)),job.get("settlement_id")).stream().flatMap(List::stream).anyMatch(email->email.equalsIgnoreCase((String)job.get("to_email")));
+            return !jdbc.queryForList("SELECT c.id FROM portal_mail_contact c JOIN portal_mail_request r ON r.id=? AND r.scope=c.scope WHERE c.id=? AND c.active=TRUE AND c.email=?",Long.class,job.get("portal_request_id"),job.get("portal_contact_id"),job.get("to_email")).isEmpty();
+        }
         Object id=job.get("settlement_id");String table="settlement";
         if(id==null){id=job.get("contract_id");table="contract";}
         if(id==null)return "UPLOAD_MISSING".equals(job.get("type"));

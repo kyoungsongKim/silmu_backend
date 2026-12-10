@@ -415,6 +415,98 @@ class PortalIntegrationTest {
         jdbc.update("UPDATE silmu_users SET enabled=FALSE WHERE id=?",login);em.clear();
         mvc.perform(get("/api/portal/expenses").header("Authorization",authorization)).andExpect(status().isUnauthorized());
     }
+    @Test void composedMailKeepsImmutableEncryptedHistoryAndUsesScopedRegisteredRecipients()throws Exception {
+        long health=postJson("/api/portal/message-mail/HEALTHCARE/contacts",Map.of("name","검진 담당","email","Health@example.invalid"),authorization).path("id").asLong();
+        long cas=postJson("/api/portal/message-mail/CAS/contacts",Map.of("name","CAS 담당","email","cas@example.invalid"),authorization).path("id").asLong();
+        var form=new HashMap<String,Object>();form.put("requestId",UUID.randomUUID().toString());form.put("recipientIds",List.of(health));form.put("subject","안내 {{name}}");form.put("body","안녕하세요 {{name}}\n<script>example</script>");
+        var receipt=postJson("/api/portal/message-mail/HEALTHCARE/send",form,authorization);long request=receipt.path("id").asLong();
+        assertThat(receipt.path("recipients").asInt()).isEqualTo(1);assertThat(receipt.path("enabled").asBoolean()).isFalse();
+        assertThat(postJson("/api/portal/message-mail/HEALTHCARE/send",form,authorization).path("id").asLong()).isEqualTo(request);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_log WHERE portal_request_id=?",Integer.class,request)).isEqualTo(1);
+        byte[] raw=jdbc.queryForObject("SELECT body_enc FROM portal_mail_request WHERE id=?",byte[].class,request);
+        assertThat(new String(raw,StandardCharsets.UTF_8)).doesNotContain("안녕하세요");assertThat(crypto.decryptText(raw)).isEqualTo(form.get("body"));
+        String html=crypto.decryptText(jdbc.queryForObject("SELECT body_enc FROM mail_log WHERE portal_request_id=?",byte[].class,request));
+        assertThat(html).contains("안녕하세요 검진 담당","&lt;script&gt;").doesNotContain("<script>");
+        mvc.perform(put("/api/portal/message-mail/HEALTHCARE/contacts/"+health).header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("name","담당 변경","email","new-health@example.invalid","version",0)))).andExpect(status().isOk());
+        var history=json.readTree(mvc.perform(get("/api/portal/message-mail/HEALTHCARE/history/r:"+request).header("Authorization",authorization)).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store")).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));
+        assertThat(history.path("body").asText()).isEqualTo(form.get("body"));assertThat(history.path("recipients").get(0).path("emails").get(0).asText()).isEqualTo("health@example.invalid");
+        assertThat(history.path("deliveries").get(0).path("status").asText()).isEqualTo("PENDING");
+        form.put("body","내용 수정");mvc.perform(post("/api/portal/message-mail/HEALTHCARE/send").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(form))).andExpect(status().isConflict());
+        form.put("requestId",UUID.randomUUID().toString());long copied=postJson("/api/portal/message-mail/HEALTHCARE/send",form,authorization).path("id").asLong();assertThat(copied).isNotEqualTo(request);
+        assertThat(crypto.decryptText(jdbc.queryForObject("SELECT body_enc FROM portal_mail_request WHERE id=?",byte[].class,request))).isNotEqualTo("내용 수정");
+        mvc.perform(get("/api/portal/message-mail/CAS/history/r:"+request).header("Authorization",authorization)).andExpect(status().isNotFound());
+        form.put("requestId",UUID.randomUUID().toString());form.put("recipientIds",List.of(cas));
+        mvc.perform(post("/api/portal/message-mail/HEALTHCARE/send").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(form))).andExpect(status().isNotFound());
+        long delivery=history.path("deliveries").get(0).path("id").asLong();
+        mvc.perform(post("/api/portal/message-mail/CAS/history/"+request+"/deliveries/"+delivery+"/cancel").header("Authorization",authorization)).andExpect(status().isNotFound());
+        mvc.perform(post("/api/portal/message-mail/HEALTHCARE/history/"+request+"/deliveries/"+delivery+"/cancel").header("Authorization",authorization)).andExpect(status().isOk());
+        assertThat(jdbc.queryForObject("SELECT status FROM mail_log WHERE id=?",String.class,delivery)).isEqualTo("CANCELLED");
+        jdbc.update("UPDATE mail_log SET status='FAILED',retry_count=3 WHERE id=?",delivery);
+        mvc.perform(post("/api/portal/message-mail/HEALTHCARE/history/"+request+"/deliveries/"+delivery+"/retry").header("Authorization",authorization)).andExpect(status().isOk());
+        assertThat(jdbc.queryForObject("SELECT retry_count FROM mail_log WHERE id=?",Integer.class,delivery)).isZero();
+        mvc.perform(delete("/api/portal/message-mail/HEALTHCARE/contacts/"+health).param("version","1").header("Authorization",authorization)).andExpect(status().isOk());
+        long restored=postJson("/api/portal/message-mail/HEALTHCARE/contacts",Map.of("name","다시 등록","email","new-health@example.invalid"),authorization).path("id").asLong();assertThat(restored).isNotEqualTo(health);
+    }
+    @Test void composedStatementMailUsesPrimaryAndAdditionalEmailsFreshIndividualLinksAndLegacyTemplates()throws Exception {
+        var member=member("Composed One","composed-one@example.invalid","4000000000009603");member.put("additionalEmails","copy@example.invalid");
+        long first=postJson("/api/portal/users",member,authorization).path("id").asLong(),second=create("Composed Two","composed-two@example.invalid","4000000000009604");
+        var now=java.time.LocalDateTime.now(context.getBean(java.time.Clock.class));var ids=new ArrayList<Long>();
+        for(long user:List.of(first,second)){var s=new SettlementEntities.Statement();s.cardUserId=user;s.yearMonth="2098-08";s.totalAmount=java.math.BigDecimal.ZERO;s.status="ISSUED";s.issuedAt=now;s.dueAt=now.plusDays(7);s.tokenExpiresAt=now.minusDays(1);s.tokenHash=SecretCrypto.digest(crypto.token());db.save(s);db.flush();ids.add(s.id);}
+        jdbc.update("INSERT INTO mail_template(type,lang,subject,body) VALUES ('MANUAL','KO','기존 양식','기존 내용 {{link}}') ON DUPLICATE KEY UPDATE subject=VALUES(subject),body=VALUES(body)");
+        var form=Map.of("requestId",UUID.randomUUID().toString(),"recipientIds",ids,"subject","{{month}} {{name}}","body","{{name}} {{unit}} {{month}} {{due}}\n{{link}}");
+        long request=postJson("/api/portal/message-mail/STATEMENTS/send",form,authorization).path("id").asLong();
+        var rows=jdbc.queryForList("SELECT settlement_id,to_email,subject,body_enc FROM mail_log WHERE portal_request_id=? ORDER BY id",request);assertThat(rows).hasSize(3);
+        for(var row:rows){long id=((Number)row.get("settlement_id")).longValue();String token=crypto.decryptText(jdbc.queryForObject("SELECT token_enc FROM settlement WHERE id=?",byte[].class,id));String html=crypto.decryptText((byte[])row.get("body_enc"));assertThat(html).contains("/u/"+token,"2098-08","KST").doesNotContain("{{due}}","{{link}}");}
+        var options=json.readTree(mvc.perform(get("/api/portal/message-mail/STATEMENTS").param("month","2098-08").header("Authorization",authorization)).andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));
+        assertThat(options.path("recipients").size()).isEqualTo(2);assertThat(options.path("templates").findValues("subject").stream().map(JsonNode::asText)).contains("기존 양식");
+        String token=crypto.decryptText(jdbc.queryForObject("SELECT token_enc FROM settlement WHERE id=?",byte[].class,ids.getFirst()));
+        context.getBean(silmu.portal.mail.SettlementMailService.class).enqueue(ids.getFirst(),"composed-one@example.invalid","KO","MANUAL",token,now.plusDays(7).toString(),"composed-legacy",actor);
+        long legacy=jdbc.queryForObject("SELECT id FROM mail_log WHERE delivery_key='composed-legacy'",Long.class);
+        var detail=json.readTree(mvc.perform(get("/api/portal/message-mail/STATEMENTS/history/l:"+legacy).header("Authorization",authorization)).andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));
+        assertThat(detail.path("body").asText()).contains("기존 내용","{{link}}").doesNotContain(token,"<html>");
+        mvc.perform(get("/api/portal/message-mail/HEALTHCARE/history/l:"+legacy).header("Authorization",authorization)).andExpect(status().isNotFound());
+    }
+    @Test void composedMailValidatesRecipientsAndCurrentMenuPermissions()throws Exception {
+        long contact=postJson("/api/portal/message-mail/CAS/contacts",Map.of("name","담당자","email","contact@example.invalid"),authorization).path("id").asLong();
+        mvc.perform(post("/api/portal/message-mail/CAS/contacts").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("name","중복","email","CONTACT@example.invalid")))).andExpect(status().isConflict());
+        mvc.perform(post("/api/portal/message-mail/CAS/contacts").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("name","오류","email","not-an-email")))).andExpect(status().isBadRequest());
+        mvc.perform(post("/api/portal/message-mail/STATEMENTS/contacts").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("name","오류","email","new@example.invalid")))).andExpect(status().isBadRequest());
+        var form=Map.of("requestId",UUID.randomUUID().toString(),"recipientIds",List.of(contact),"subject","Header\nInjection","body","본문");
+        mvc.perform(post("/api/portal/message-mail/CAS/send").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(form))).andExpect(status().isBadRequest());
+        jdbc.update("UPDATE admin_user SET role_group_id=(SELECT id FROM role_group WHERE code='VIEWER') WHERE id=?",actor);em.clear();
+        mvc.perform(get("/api/portal/message-mail/CAS").header("Authorization",authorization)).andExpect(status().isOk());
+        mvc.perform(post("/api/portal/message-mail/CAS/send").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("requestId",UUID.randomUUID().toString(),"recipientIds",List.of(contact),"subject","제목","body","본문")))).andExpect(status().isForbidden());
+        mvc.perform(delete("/api/portal/message-mail/CAS/contacts/"+contact).param("version","0").header("Authorization",authorization)).andExpect(status().isForbidden());
+        mvc.perform(get("/api/portal/message-mail/CAS")).andExpect(status().isUnauthorized());
+    }
+    @Test @SuppressWarnings("unchecked") void composedMailDispatcherUsesMockSmtpAndSupportsRetryCancelAndRecipientRemoval()throws Exception {
+        long contact=postJson("/api/portal/message-mail/CAS/contacts",Map.of("name","CAS 담당","email","cas-dispatch@example.invalid"),authorization).path("id").asLong();
+        var form=new HashMap<String,Object>();form.put("requestId",UUID.randomUUID().toString());form.put("recipientIds",List.of(contact));form.put("subject","안내 {{name}}");form.put("body","본문 {{name}}");
+        long request=postJson("/api/portal/message-mail/CAS/send",form,authorization).path("id").asLong();
+        var smtp=org.mockito.Mockito.mock(org.springframework.mail.javamail.JavaMailSender.class);
+        org.mockito.Mockito.when(smtp.createMimeMessage()).thenAnswer(call->new jakarta.mail.internet.MimeMessage(jakarta.mail.Session.getInstance(new Properties())));
+        var provider=(org.springframework.beans.factory.ObjectProvider<org.springframework.mail.javamail.JavaMailSender>)org.mockito.Mockito.mock(org.springframework.beans.factory.ObjectProvider.class);
+        org.mockito.Mockito.when(provider.getIfAvailable()).thenReturn(smtp);
+        var links=org.mockito.Mockito.mock(silmu.portal.mail.PublicLinkService.class);
+        var dispatcher=new silmu.portal.mail.SettlementMailService(jdbc,crypto,context.getBean(org.thymeleaf.TemplateEngine.class),provider,context.getBean(java.time.Clock.class),true,"sender@example.invalid","http://test",context,context.getBean(silmu.portal.common.PrivateFiles.class),links);
+        assertThat(dispatcher.deliver().join()).isEqualTo(1);
+        var message=org.mockito.ArgumentCaptor.forClass(jakarta.mail.internet.MimeMessage.class);org.mockito.Mockito.verify(smtp).send(message.capture());
+        assertThat(message.getValue().getSubject()).isEqualTo("안내 CAS 담당");assertThat(message.getValue().getContent().toString()).contains("본문 CAS 담당");org.mockito.Mockito.verifyNoInteractions(links);
+        assertThat(jdbc.queryForObject("SELECT status FROM mail_log WHERE portal_request_id=?",String.class,request)).isEqualTo("SENT");
+        form.put("requestId",UUID.randomUUID().toString());long failed=postJson("/api/portal/message-mail/CAS/send",form,authorization).path("id").asLong();
+        org.mockito.Mockito.doThrow(new org.springframework.mail.MailAuthenticationException("mock failure")).when(smtp).send(org.mockito.ArgumentMatchers.any(jakarta.mail.internet.MimeMessage.class));
+        assertThat(dispatcher.deliver().join()).isZero();
+        long delivery=jdbc.queryForObject("SELECT id FROM mail_log WHERE portal_request_id=?",Long.class,failed);assertThat(jdbc.queryForObject("SELECT error_code FROM mail_log WHERE id=?",String.class,delivery)).isEqualTo("SMTP_AUTH");
+        mvc.perform(post("/api/portal/message-mail/CAS/history/"+failed+"/deliveries/"+delivery+"/retry").header("Authorization",authorization)).andExpect(status().isOk());
+        org.mockito.Mockito.doNothing().when(smtp).send(org.mockito.ArgumentMatchers.any(jakarta.mail.internet.MimeMessage.class));assertThat(dispatcher.deliver().join()).isEqualTo(1);
+        form.put("requestId",UUID.randomUUID().toString());long cancelled=postJson("/api/portal/message-mail/CAS/send",form,authorization).path("id").asLong();
+        long cancelDelivery=jdbc.queryForObject("SELECT id FROM mail_log WHERE portal_request_id=?",Long.class,cancelled);
+        mvc.perform(post("/api/portal/message-mail/CAS/history/"+cancelled+"/deliveries/"+cancelDelivery+"/cancel").header("Authorization",authorization)).andExpect(status().isOk());assertThat(dispatcher.deliver().join()).isZero();
+        form.put("requestId",UUID.randomUUID().toString());long inactive=postJson("/api/portal/message-mail/CAS/send",form,authorization).path("id").asLong();
+        mvc.perform(delete("/api/portal/message-mail/CAS/contacts/"+contact).param("version","0").header("Authorization",authorization)).andExpect(status().isOk());
+        org.mockito.Mockito.clearInvocations(smtp);assertThat(dispatcher.deliver().join()).isZero();org.mockito.Mockito.verifyNoInteractions(smtp);
+        assertThat(jdbc.queryForObject("SELECT error_code FROM mail_log WHERE portal_request_id=?",String.class,inactive)).isEqualTo("RECIPIENT_INACTIVE");
+    }
     @BeforeEach void fixture(){login="portal-"+UUID.randomUUID();jdbc.update("INSERT INTO silmu_users(id,name,password_hash,role,enabled) VALUES (?,'Portal Test',?,'ADMIN',TRUE)",login,passwords.encode("Portal-test-password!"));jdbc.update("INSERT INTO admin_user(login_id,password_hash,name,email,role_group_id) SELECT ?,?,'Portal Test',?,id FROM role_group WHERE code='SUPER_ADMIN'",login,passwords.encode("Portal-test-password!"),login+"@example.invalid");actor=jdbc.queryForObject("SELECT id FROM admin_user WHERE login_id=?",Long.class,login);authorization="Bearer "+jwt.createToken(login);}
     Map<String,Object> member(String name,String email,String card){var f=new HashMap<String,Object>();f.put("name",name);f.put("email",email);f.put("unitName","Portal Test Unit");f.put("lang","KO");f.put("pin","1234");f.put("status","ACTIVE");f.put("cardNo",card);f.put("bankName","Test Bank");f.put("accountNo",card.substring(8));f.put("contractStart","2026-01-01");f.put("contractEnd","2026-12-31");f.put("remainingPoints",1000);f.put("cardLimit",5000000);return f;}
     JsonNode postJson(String path,Object data,String token)throws Exception{return json.readTree(mvc.perform(post(path).header("Authorization",token).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(data))).andExpect(status().is2xxSuccessful()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));}
