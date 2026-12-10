@@ -56,8 +56,9 @@ public class CheckupWorkbook {
     public CheckupRecipient normalize(CheckupRecipient recipient,int row) {
         String[] v={recipient.name(),recipient.birthDate(),recipient.gender(),recipient.phone(),recipient.plannedCheckup(),recipient.employeeName(),recipient.relationship()};
         for(int i=0;i<v.length;i++){v[i]=Objects.toString(v[i],"").trim();if(v[i].length()>100)throw new Invalid("hc.values",row);}
-        v[1]=v[1].replaceAll("[.\\s-]","");
         if(!v[1].isBlank())try{
+            var parts=java.util.regex.Pattern.compile("([0-9]{4})[.-]([0-9]{1,2})[.-]([0-9]{1,2})").matcher(v[1].replaceAll("\\s",""));
+            v[1]=parts.matches()?LocalDate.of(Integer.parseInt(parts.group(1)),Integer.parseInt(parts.group(2)),Integer.parseInt(parts.group(3))).format(DateTimeFormatter.BASIC_ISO_DATE):v[1].replaceAll("[.\\s-]","");
             if(!v[1].matches("[0-9]{8}"))throw new IllegalArgumentException();
             if(LocalDate.parse(v[1],DateTimeFormatter.BASIC_ISO_DATE).isAfter(LocalDate.now(java.time.ZoneId.of("Asia/Seoul"))))throw new IllegalArgumentException();
         }catch(RuntimeException ex){throw new Invalid("hc.birth",row);}

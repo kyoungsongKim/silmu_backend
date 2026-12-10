@@ -36,14 +36,14 @@ class PortalIntegrationTest {
     @Autowired org.springframework.context.ApplicationContext context;
     String login,authorization;long actor;
     @Test void checkupDatesAndPhonesAcceptSeparatorsAndExportIndependentFormats()throws Exception {
-        var values=CheckupWorkbookTest.valid();values[1]="1996.01.01";values[3]="010.1234.5678";
+        var values=CheckupWorkbookTest.valid();values[1]="1996.1.1";values[3]="010.1234.5678";
         var upload=new MockMultipartFile("file","formatted.xlsx","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",CheckupWorkbookTest.file(values));
         mvc.perform(multipart("/api/portal/checkups/import").file(upload).param("year","2024").header("Authorization",authorization)).andExpect(status().isOk());
         var row=checkupDashboard(2024).path("rows").get(0);long id=row.path("id").asLong();
         assertThat(row.path("birthDate").asText()).isEqualTo("19960101");assertThat(row.path("phone").asText()).isEqualTo("01012345678");
         values[1]="19960101";values[3]="010-1234-5678";
         mvc.perform(multipart("/api/portal/checkups/import").file(new MockMultipartFile("file","duplicate.xlsx","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",CheckupWorkbookTest.file(values))).param("year","2024").header("Authorization",authorization)).andExpect(status().isBadRequest());
-        checkupPut("/"+id+"/details",2024,Map.of("version",0,"name","테스트","birthDate","1996-01-01","gender","여","phone","010.1234.5678","employeeName","","relationship",""),200);
+        checkupPut("/"+id+"/details",2024,Map.of("version",0,"name","테스트","birthDate","1996-1-1","gender","여","phone","010.1234.5678","employeeName","","relationship",""),200);
         String[] names={"DOT","DASH","PLAIN"},births={"1996.01.01","1996-01-01","19960101"},phones={"010.1234.5678","010-1234-5678","01012345678"};
         for(int b=0;b<3;b++)for(int p=0;p<3;p++) {
             byte[] bytes=mvc.perform(get("/api/portal/checkups/export").param("year","2024").param("birthFormat",names[b]).param("phoneFormat",names[p]).header("Authorization",authorization)).andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray();

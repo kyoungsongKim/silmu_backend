@@ -25,6 +25,18 @@ class CheckupWorkbookTest {
         var values=valid();values[1]=value;values[3]="010.1234.5678";
         var recipient=reader.read("roster.xlsx",file(values)).getFirst().recipient();assertThat(recipient.birthDate()).isEqualTo("19960101");assertThat(recipient.phone()).isEqualTo("01012345678");
     }
+    @ParameterizedTest @CsvSource({"1996.1.1,19960101","1996.01.1,19960101","1996.1.01,19960101","1996-1-1,19960101","1996.1-1,19960101","1996.11.1,19961101","1996.1.11,19960111","1996.2.29,19960229"})
+    void padsSingleDigitBirthMonthAndDay(String input,String expected)throws Exception {
+        var values=valid();values[1]=input;
+        var person=reader.read("roster.xlsx",file(values)).getFirst().recipient();
+        assertThat(person.birthDate()).isEqualTo(expected);
+        assertThat(CheckupWorkbook.birth(person.birthDate(),CheckupWorkbook.OutputFormat.DASH)).isEqualTo(LocalDate.parse(expected,java.time.format.DateTimeFormatter.BASIC_ISO_DATE).toString());
+    }
+    @ParameterizedTest @org.junit.jupiter.params.provider.ValueSource(strings={"1996.2.30","1995.2.29","1996.13.1","1996.0.1","1996.1.0","1996.1.32","2996.1.1","1.1","1996111"})
+    void rejectsInvalidOrYearlessShortDates(String input)throws Exception {
+        var values=valid();values[1]=input;
+        assertThatThrownBy(()->reader.read("roster.xlsx",file(values))).isInstanceOfSatisfying(CheckupWorkbook.Invalid.class,ex->{assertThat(ex.key).isEqualTo("hc.birth");assertThat(ex.row).isEqualTo(3);});
+    }
     @Test void formattedExportsReimportToTheSameCanonicalData()throws Exception {
         var person=new silmu.portal.checkup.CheckupRecipient("테스트","19960101","여","0161234567","기본검진","","");
         for(var birth:CheckupWorkbook.OutputFormat.values())for(var phone:CheckupWorkbook.OutputFormat.values()) {

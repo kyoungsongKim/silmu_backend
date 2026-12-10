@@ -331,3 +331,9 @@ legacy selections are bound to stable IDs before catalog changes. Existing
 annual BASIC/ADVANCED prices remain effective until the catalog is first saved.
 Custom IDs use CUSTOM_ followed by a client-generated UUID. Names and prices
 are isolated by year; catalog edits require the existing VIEW and EDIT grants.
+
+Birth-date import and detail edits also accept one-digit months/days, such as
+1996.1.1, 1996-1-1 and 1996.01.1. A four-digit year is required. Valid dates are
+zero-padded to the same canonical eight digits and displayed as YYYY-MM-DD.
+Impossible and future dates remain rejected; compact seven-digit dates are not
+guessed. Download format selection is unchanged.
