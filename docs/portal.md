@@ -10,7 +10,7 @@ provides the browser UI; Thymeleaf is used only for email and PDF rendering.
    `CARD_ENCRYPTION_KEY` and `CARD_SEARCH_HASH_KEY` are independent base64-encoded
    32-byte secrets. Keep them stable and backed up: changing them makes existing
    encrypted card/account numbers, attachments, and links unreadable or unmatchable.
-2. Start the backend. Flyway applies migrations through V33; V1 is unchanged.
+2. Start the backend. Flyway applies migrations through V34; V1 is unchanged.
    Use a dedicated Silmu database, not an existing cb-portal schema.
 3. Create an ADMIN explicitly with the existing `createUser` command if necessary.
 4. Link that exact JWT login to portal permissions explicitly:
@@ -337,3 +337,18 @@ Birth-date import and detail edits also accept one-digit months/days, such as
 zero-padded to the same canonical eight digits and displayed as YYYY-MM-DD.
 Impossible and future dates remain rejected; compact seven-digit dates are not
 guessed. Download format selection is unchanged.
+
+## Annual internal costs
+
+V34 stores an independent annual internal-cost list and optimistic version.
+PUT /api/portal/checkups/internal-costs?year=2026 accepts {items:[{name,percent}],version}.
+Names must be nonempty and unique; percentages are 0 through 100 with at most
+two decimal places. The complete list saves atomically; an empty list clears it.
+VIEW and EDIT are both required. Dashboard includes internalCosts (name, percent,
+calculated amount), internalCostVersion and totals.internalCost. Each item uses
+the same aggregate totalCost, rounded HALF_UP to whole won before summing.
+Total margin is totalPrice - totalCost - internalCost. Unpriced rosters retain
+null totals and item amounts. Rows retain their individual gross checkup margin;
+internal costs are calculated once at annual summary level. Existing years have
+no internal cost items until an administrator saves them. No prices or rates
+are seeded or copied to another year.

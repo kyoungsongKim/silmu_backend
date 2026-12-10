@@ -27,6 +27,10 @@ public final class CheckupPlanningModels {
     public record Recipient(long id,String name,String birthDate,String gender,String phone,String plannedCheckup,
         String employeeName,String relationship,List<String> kinds,String additionalCost,String additionalPrice,
         Long version,boolean priced,String totalCost,String totalPrice,String margin,long detailsVersion) {}
-    public record Totals(long people,long plannedPeople,long unpricedPeople,String totalCost,String totalPrice,String margin) {}
-    public record Dashboard(int year,List<Product> products,List<Recipient> rows,Totals totals,Long catalogVersion) {}
+    public record InternalCostInput(@NotBlank @Size(max=100) String name,
+        @NotNull @DecimalMin("0") @DecimalMax("100") @Digits(integer=3,fraction=2) BigDecimal percent) {}
+    public record InternalCostsInput(@NotNull @Size(max=100) List<@NotNull @Valid InternalCostInput> items,@PositiveOrZero Long version) {}
+    public record InternalCostItem(String name,String percent,String amount) {}
+    public record Totals(long people,long plannedPeople,long unpricedPeople,String totalCost,String totalPrice,String margin,String internalCost) {}
+    public record Dashboard(int year,List<Product> products,List<Recipient> rows,Totals totals,Long catalogVersion,List<InternalCostItem> internalCosts,Long internalCostVersion) {}
 }

@@ -140,6 +140,36 @@ class PortalIntegrationTest {
         checkupPut("/"+row.path("id").asLong()+"/selection",2025,Map.of("kinds",List.of(),"version",row.path("version").asLong()),200);
         assertThat(checkupDashboard(2025).path("totals").path("plannedPeople").asInt()).isZero();
     }
+    @Test void internalCostItemsSaveAtomicallyRecalculateMarginAndRemainAnnualAndPermissionProtected()throws Exception {
+        var values=CheckupWorkbookTest.valid();values[4]="기본검진";
+        context.getBean(silmu.portal.checkup.CheckupService.class).upload(2024,"internal.xlsx",CheckupWorkbookTest.file(values),actor,"127.0.0.1");
+        checkupPut("/products/BASIC",2024,Map.of("cost","101","price","200"),200);
+        var first=Map.of("name","인건비","percent","10.5");var second=Map.of("name","운영비","percent","5");
+        checkupPut("/internal-costs",2024,Map.of("items",List.of(first,second)),200);
+        var data=checkupDashboard(2024);assertThat(data.path("totals").path("internalCost").asText()).isEqualTo("16");assertThat(data.path("totals").path("margin").asText()).isEqualTo("83");
+        assertThat(data.path("internalCosts").get(0).path("amount").asText()).isEqualTo("11");
+        assertThat(data.path("internalCostVersion").asLong()).isZero();
+        assertThat(checkupDashboard(2025).path("internalCosts")).isEmpty();
+        assertThat(checkupDashboard(2025).path("totals").path("internalCost").asText()).isEqualTo("0");
+        for(String percent:List.of("-1","100.01","1.234"))checkupPut("/internal-costs",2024,Map.of("items",List.of(first,Map.of("name","잘못된 항목","percent",percent)),"version",0),400);
+        checkupPut("/internal-costs",2024,Map.of("items",List.of(first,first),"version",0),400);
+        checkupPut("/internal-costs",2024,Map.of("items",List.of(Map.of("name"," ","percent","1")),"version",0),400);
+        checkupPut("/internal-costs",2024,Map.of("items",List.of(first)),409);
+        assertThat(checkupDashboard(2024).path("internalCosts").size()).isEqualTo(2);
+        checkupPut("/products/BASIC",2024,Map.of("cost","200","price","400","version",0),200);
+        assertThat(checkupDashboard(2024).path("totals").path("internalCost").asText()).isEqualTo("31");
+        checkupPut("/internal-costs",2024,Map.of("items",List.of(Map.of("name","운영비 수정","percent","100")),"version",0),200);
+        assertThat(checkupDashboard(2024).path("totals").path("margin").asText()).isEqualTo("0");
+        checkupPut("/internal-costs",2024,Map.of("items",List.of(),"version",0),409);
+        checkupPut("/internal-costs",2024,Map.of("items",List.of(),"version",1),200);
+        assertThat(checkupDashboard(2024).path("totals").path("margin").asText()).isEqualTo("200");
+        checkupPut("/internal-costs",1899,Map.of("items",List.of()),400);
+        jdbc.update("UPDATE admin_user SET role_group_id=(SELECT id FROM role_group WHERE code='VIEWER') WHERE id=?",actor);em.clear();
+        checkupPut("/internal-costs",2024,Map.of("items",List.of(),"version",2),403);
+        jdbc.update("UPDATE page_permission SET can_edit=TRUE,can_view=FALSE WHERE page_id=(SELECT id FROM page WHERE page_code='HC-01') AND role_group_id=(SELECT id FROM role_group WHERE code='VIEWER')");
+        checkupPut("/internal-costs",2024,Map.of("items",List.of(),"version",2),403);
+        mvc.perform(put("/api/portal/checkups/internal-costs").param("year","2024").contentType(MediaType.APPLICATION_JSON).content("{\"items\":[]}")).andExpect(status().isUnauthorized());
+    }
     JsonNode checkupDashboard(int year)throws Exception{return json.readTree(mvc.perform(get("/api/portal/checkups/dashboard").param("year",Integer.toString(year)).header("Authorization",authorization)).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store")).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));}
     void checkupPut(String path,int year,Object form,int expected)throws Exception{mvc.perform(put("/api/portal/checkups"+path).param("year",Integer.toString(year)).header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(form))).andExpect(status().is(expected));}
     @Test void annualCheckupPricesMultiSelectionsAndPersonalAmountsRecalculateExactTotals()throws Exception {

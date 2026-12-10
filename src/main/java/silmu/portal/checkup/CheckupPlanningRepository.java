@@ -37,6 +37,13 @@ public class CheckupPlanningRepository {
         if(version==null)jdbc.update("INSERT INTO checkup_product_catalog(price_year,payload,updated_by) VALUES (?,?,?)",year,payload,actor);
         else if(jdbc.update("UPDATE checkup_product_catalog SET payload=?,version=version+1,updated_by=?,updated_at=CURRENT_TIMESTAMP WHERE price_year=? AND version=?",payload,actor,year,version)!=1)changed();
     }
+    public StoredCatalog internalCosts(int year) {
+        return jdbc.query("SELECT payload,version FROM checkup_internal_cost WHERE cost_year=?",(r,n)->new StoredCatalog(r.getString(1),r.getLong(2)),year).stream().findFirst().orElse(null);
+    }
+    public void saveInternalCosts(int year,String payload,Long version,long actor) {
+        if(version==null)jdbc.update("INSERT INTO checkup_internal_cost(cost_year,payload,updated_by) VALUES (?,?,?)",year,payload,actor);
+        else if(jdbc.update("UPDATE checkup_internal_cost SET payload=?,version=version+1,updated_by=?,updated_at=CURRENT_TIMESTAMP WHERE cost_year=? AND version=?",payload,actor,year,version)!=1)changed();
+    }
     public void savePrice(int year,Kind kind,PriceInput input,long actor) {
         if(input.version()==null)jdbc.update("INSERT INTO checkup_product_price(price_year,product_kind,cost,price,updated_by) VALUES (?,?,?,?,?)",year,kind.name(),input.cost(),input.price(),actor);
         else if(jdbc.update("UPDATE checkup_product_price SET cost=?,price=?,updated_by=?,updated_at=CURRENT_TIMESTAMP,version=version+1 WHERE price_year=? AND product_kind=? AND version=?",input.cost(),input.price(),actor,year,kind.name(),input.version())!=1)changed();

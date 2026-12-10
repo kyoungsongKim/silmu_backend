@@ -23,24 +23,42 @@ class CheckupPlanningServiceTest {
         when(repository.recipients(2026)).thenReturn(List.of(person(1,""),person(2,"")));
         when(repository.prices(2026)).thenReturn(List.of(new CheckupPlanningRepository.Price(Kind.BASIC,new BigDecimal("100"),new BigDecimal("160"),0),new CheckupPlanningRepository.Price(Kind.ADVANCED,new BigDecimal("200"),new BigDecimal("330"),0)));
         when(repository.selections(2026)).thenReturn(List.of(selection(1,List.of(Kind.BASIC,Kind.ADVANCED,Kind.ADDITIONAL),"50","100"),selection(2,List.of(Kind.ADDITIONAL),"20","40")));
-        var result=service.dashboard(null);assertThat(result.year()).isEqualTo(2026);assertThat(result.totals()).isEqualTo(new Totals(2,2,0,"370","630","260"));
+        var result=service.dashboard(null);assertThat(result.year()).isEqualTo(2026);assertThat(result.totals()).isEqualTo(new Totals(2,2,0,"370","630","260","0"));
         assertThat(result.rows().getFirst().plannedCheckup()).isEqualTo("기본검진, 고급검진, 추가검진");assertThat(result.rows().getFirst().margin()).isEqualTo("240");
     }
     @Test void missingPricesAreNotReportedAsFreeAndLegacyPlansDoNotCarryIntoOtherYears()throws Exception {
         when(repository.recipients(2026)).thenReturn(List.of(person(1,"기본검진"),person(2,"종합검진")));
         var pending=service.dashboard(2026);assertThat(pending.totals().plannedPeople()).isEqualTo(2);assertThat(pending.totals().unpricedPeople()).isEqualTo(2);assertThat(pending.totals().totalPrice()).isNull();
         assertThat(pending.rows().get(1).plannedCheckup()).isEqualTo("종합검진");
-        var future=service.dashboard(2027);assertThat(future.totals()).isEqualTo(new Totals(0,0,0,"0","0","0"));
+        var future=service.dashboard(2027);assertThat(future.totals()).isEqualTo(new Totals(0,0,0,"0","0","0","0"));
     }
     @Test void clearedSelectionsOverrideLegacyTextAndNegativeMarginsRemainExact()throws Exception {
         when(repository.recipients(2026)).thenReturn(List.of(person(1,"기본검진"),person(2,"")));
         when(repository.selections(2026)).thenReturn(List.of(selection(1,List.of(),null,null),selection(2,List.of(Kind.ADDITIONAL),"150","100")));
-        var result=service.dashboard(2026);assertThat(result.rows().getFirst().plannedCheckup()).isEmpty();assertThat(result.totals()).isEqualTo(new Totals(2,1,0,"150","100","-50"));
+        var result=service.dashboard(2026);assertThat(result.rows().getFirst().plannedCheckup()).isEmpty();assertThat(result.totals()).isEqualTo(new Totals(2,1,0,"150","100","-50","0"));
     }
     @Test void aggregatedAmountsRemainExactAboveJavascriptSafeIntegerRange()throws Exception {
         var people=new ArrayList<CheckupPlanningRepository.StoredRecipient>();var selections=new ArrayList<CheckupPlanningRepository.StoredSelection>();
         for(long id=1;id<=10;id++){people.add(person(id,""));selections.add(selection(id,List.of(Kind.ADDITIONAL),"0","999999999999999"));}
         when(repository.recipients(2026)).thenReturn(people);when(repository.selections(2026)).thenReturn(selections);
         assertThat(service.dashboard(2026).totals().totalPrice()).isEqualTo("9999999999999990");
+    }
+    @Test void internalCostsUseAggregateCostAndRoundEachItemBeforeDeductingMargin()throws Exception {
+        when(repository.recipients(2026)).thenReturn(List.of(person(1,""),person(2,"")));
+        when(repository.selections(2026)).thenReturn(List.of(selection(1,List.of(Kind.ADDITIONAL),"1","3"),selection(2,List.of(Kind.ADDITIONAL),"1","3")));
+        when(repository.internalCosts(2026)).thenReturn(new CheckupPlanningRepository.StoredCatalog("[{\"name\":\"A\",\"percent\":25},{\"name\":\"B\",\"percent\":25}]",0));
+        var result=service.dashboard(2026);
+        assertThat(result.totals()).isEqualTo(new Totals(2,2,0,"2","6","2","2"));
+        assertThat(result.internalCosts()).extracting(InternalCostItem::amount).containsExactly("1","1");
+        assertThat(result.rows().getFirst().margin()).isEqualTo("2");
+    }
+    @Test void internalCostsPreserveLargeExactAmountsAndDoNotShowUnknownCostsAsZero()throws Exception {
+        var people=new ArrayList<CheckupPlanningRepository.StoredRecipient>();var selections=new ArrayList<CheckupPlanningRepository.StoredSelection>();
+        for(long id=1;id<=10;id++){people.add(person(id,""));selections.add(selection(id,List.of(Kind.ADDITIONAL),"999999999999999","999999999999999"));}
+        when(repository.recipients(2026)).thenReturn(people);when(repository.selections(2026)).thenReturn(selections);
+        when(repository.internalCosts(2026)).thenReturn(new CheckupPlanningRepository.StoredCatalog("[{\"name\":\"A\",\"percent\":12.34}]",0));
+        var result=service.dashboard(2026);assertThat(result.totals().internalCost()).isEqualTo("1233999999999999");assertThat(result.totals().margin()).isEqualTo("-1233999999999999");
+        when(repository.recipients(2026)).thenReturn(List.of(person(100,"Unknown")));when(repository.selections(2026)).thenReturn(List.of());
+        var pending=service.dashboard(2026);assertThat(pending.totals().internalCost()).isNull();assertThat(pending.totals().margin()).isNull();assertThat(pending.internalCosts().getFirst().amount()).isNull();
     }
 }

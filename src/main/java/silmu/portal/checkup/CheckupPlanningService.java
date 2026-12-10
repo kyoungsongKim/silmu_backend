@@ -41,7 +41,24 @@ public class CheckupPlanningService {
             if(priced){cost=cost.add(rowCost);price=price.add(rowPrice);}
             rows.add(new Recipient(stored.id(),person.name(),person.birthDate(),person.gender(),person.phone(),plan,person.employeeName(),person.relationship(),selection.kinds(),money(selection.additionalCost()),money(selection.additionalPrice()),savedRow==null?null:savedRow.version(),priced,priced?money(rowCost):null,priced?money(rowPrice):null,priced?money(rowPrice.subtract(rowCost)):null,stored.detailsVersion()));
         }
-        return new Dashboard(year,products,rows,new Totals(rows.size(),planned,unpriced,unpriced==0?money(cost):null,unpriced==0?money(price):null,unpriced==0?money(price.subtract(cost)):null),catalog.version());
+        var internal=repository.internalCosts(year);var items=new ArrayList<InternalCostItem>();BigDecimal internalCost=BigDecimal.ZERO;
+        if(internal!=null)try {
+            for(var item:json.readValue(internal.payload(),InternalCostInput[].class)) {
+                BigDecimal amount=cost.multiply(item.percent()).movePointLeft(2).setScale(0,java.math.RoundingMode.HALF_UP);
+                internalCost=internalCost.add(amount);
+                items.add(new InternalCostItem(item.name(),money(item.percent()),unpriced==0?money(amount):null));
+            }
+        }catch(IOException ex){throw new IllegalStateException(ex);}
+        return new Dashboard(year,products,rows,new Totals(rows.size(),planned,unpriced,unpriced==0?money(cost):null,unpriced==0?money(price):null,unpriced==0?money(price.subtract(cost).subtract(internalCost)):null,unpriced==0?money(internalCost):null),catalog.version(),items,internal==null?null:internal.version());
+    }
+    public void saveInternalCosts(int selectedYear,InternalCostsInput input,long actor,String ip) {
+        int year=year(selectedYear);var names=new HashSet<String>();
+        var items=input.items().stream().map(p->new InternalCostInput(p.name().strip(),p.percent())).toList();
+        if(items.stream().anyMatch(p->!names.add(p.name().toLowerCase(Locale.ROOT))))throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"hc.internalInvalid");
+        try{repository.saveInternalCosts(year,json.writeValueAsString(items),input.version(),actor);}
+        catch(DuplicateKeyException ex){throw new ResponseStatusException(HttpStatus.CONFLICT,"hc.changed");}
+        catch(IOException ex){throw new IllegalStateException(ex);}
+        audit.record(actor,"EDIT","checkup_internal_cost:"+year,ip);
     }
     private Catalog catalog(int year) {
         var stored=repository.catalog(year);
