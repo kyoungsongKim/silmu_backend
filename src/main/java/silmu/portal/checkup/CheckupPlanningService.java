@@ -20,9 +20,11 @@ public class CheckupPlanningService {
     private final CheckupPlanningRepository repository;private final SecretCrypto crypto;private final ObjectMapper json;private final AuditService audit;private final Clock clock;private final CheckupWorkbook workbook;
     public CheckupPlanningService(CheckupPlanningRepository repository,SecretCrypto crypto,ObjectMapper json,AuditService audit,Clock clock,CheckupWorkbook workbook){this.repository=repository;this.crypto=crypto;this.json=json;this.audit=audit;this.clock=clock;this.workbook=workbook;}
     public int year(Integer year){int value=year==null?LocalDate.now(clock).getYear():year;if(value<1900||value>9999)invalid();return value;}
-    @Transactional(readOnly=true) public Dashboard dashboard(Integer selectedYear) {
+    @Transactional(readOnly=true) public Dashboard dashboard(Integer selectedYear) {return dashboard(selectedYear,Filters.ALL);}
+    @Transactional(readOnly=true) public Dashboard dashboard(Integer selectedYear,Filters filters) {
         int year=year(selectedYear);
         var catalog=catalog(year);var products=catalog.products();
+        validateFilters(filters,products);
         var prices=new HashMap<String,Product>();products.forEach(p->prices.put(p.kind(),p));
         var saved=new HashMap<Long,CheckupPlanningRepository.StoredSelection>();repository.selections(year).forEach(s->saved.put(s.id(),s));
         var rows=new ArrayList<Recipient>();BigDecimal cost=BigDecimal.ZERO,price=BigDecimal.ZERO;long planned=0,unpriced=0;
@@ -37,9 +39,11 @@ public class CheckupPlanningService {
                     else {rowCost=rowCost.add(selection.additionalCost());rowPrice=rowPrice.add(selection.additionalPrice());}}
                 else {var product=prices.get(kind);if(product==null||product.cost()==null||product.price()==null)priced=false;else{rowCost=rowCost.add(new BigDecimal(product.cost()));rowPrice=rowPrice.add(new BigDecimal(product.price()));}}
             }
+            var result=new Recipient(stored.id(),person.name(),person.birthDate(),person.gender(),person.phone(),plan,person.employeeName(),person.relationship(),selection.kinds(),money(selection.additionalCost()),money(selection.additionalPrice()),savedRow==null?null:savedRow.version(),priced,priced?money(rowCost):null,priced?money(rowPrice):null,priced?money(rowPrice.subtract(rowCost)):null,stored.detailsVersion(),stored.collected(),stored.collectionVersion());
+            if(!matches(result,filters))continue;
+            rows.add(result);
             if(!plan.isBlank()){planned++;if(!priced)unpriced++;}
             if(priced){cost=cost.add(rowCost);price=price.add(rowPrice);}
-            rows.add(new Recipient(stored.id(),person.name(),person.birthDate(),person.gender(),person.phone(),plan,person.employeeName(),person.relationship(),selection.kinds(),money(selection.additionalCost()),money(selection.additionalPrice()),savedRow==null?null:savedRow.version(),priced,priced?money(rowCost):null,priced?money(rowPrice):null,priced?money(rowPrice.subtract(rowCost)):null,stored.detailsVersion()));
         }
         var internal=repository.internalCosts(year);var items=new ArrayList<InternalCostItem>();BigDecimal internalCost=BigDecimal.ZERO;
         if(internal!=null)try {
@@ -50,6 +54,20 @@ public class CheckupPlanningService {
             }
         }catch(IOException ex){throw new IllegalStateException(ex);}
         return new Dashboard(year,products,rows,new Totals(rows.size(),planned,unpriced,unpriced==0?money(cost):null,unpriced==0?money(price):null,unpriced==0?money(price.subtract(cost).subtract(internalCost)):null,unpriced==0?money(internalCost):null),catalog.version(),items,internal==null?null:internal.version());
+    }
+    private void validateFilters(Filters filters,List<Product> products) {
+        if(filters.search().length()>100||filters.products().size()>100||!Set.of("", "UNSET", "\uB0A8", "\uC5EC").contains(filters.gender())||filters.products().stream().anyMatch(k->!k.equals("NONE")&&products.stream().noneMatch(p->p.kind().equals(k))))throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"hc.filterInvalid");
+    }
+    private boolean matches(Recipient row,Filters filters) {
+        if(filters.payment()!=PaymentFilter.ALL&&row.collected()!=(filters.payment()==PaymentFilter.PAID))return false;
+        if(!filters.products().isEmpty()&&filters.products().stream().noneMatch(k->k.equals("NONE")?row.kinds().isEmpty():row.kinds().contains(k)))return false;
+        if(!filters.gender().isEmpty()&&!(filters.gender().equals("UNSET")?row.gender().isBlank():row.gender().equals(filters.gender())))return false;
+        String text=String.join(" ",row.name(),row.birthDate(),CheckupWorkbook.birth(row.birthDate(),CheckupWorkbook.OutputFormat.DASH),row.phone(),CheckupWorkbook.phone(row.phone(),CheckupWorkbook.OutputFormat.DASH),row.employeeName(),row.relationship(),row.plannedCheckup()).toLowerCase(Locale.ROOT);
+        return text.contains(filters.search().toLowerCase(Locale.ROOT));
+    }
+    public void saveCollection(long id,int selectedYear,CollectionInput input,long actor,String ip) {
+        int year=year(selectedYear);repository.saveCollection(id,year,input);
+        audit.record(actor,"EDIT","checkup_collection:"+id+":"+year,ip);
     }
     public void saveInternalCosts(int selectedYear,InternalCostsInput input,long actor,String ip) {
         int year=year(selectedYear);var names=new HashSet<String>();
@@ -104,8 +122,8 @@ public class CheckupPlanningService {
         }
     }
     public record Export(String name,byte[] bytes) {}
-    public Export export(Integer selectedYear,CheckupWorkbook.OutputFormat birthFormat,CheckupWorkbook.OutputFormat phoneFormat,long actor,String ip) {
-        var data=dashboard(selectedYear);
+    public Export export(Integer selectedYear,CheckupWorkbook.OutputFormat birthFormat,CheckupWorkbook.OutputFormat phoneFormat,Filters filters,long actor,String ip) {
+        var data=dashboard(selectedYear,filters);
         var rows=data.rows().stream().map(r->new CheckupRecipient(r.name(),r.birthDate(),r.gender(),r.phone(),r.plannedCheckup(),r.employeeName(),r.relationship())).toList();
         byte[] bytes=workbook.export(rows,birthFormat,phoneFormat);audit.record(actor,"DOWNLOAD","checkup_recipient:"+data.year()+":count:"+rows.size(),ip);
         return new Export("건강검진명단_"+data.year()+"_"+LocalDate.now(clock).format(java.time.format.DateTimeFormatter.BASIC_ISO_DATE)+".xlsx",bytes);

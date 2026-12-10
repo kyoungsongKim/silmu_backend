@@ -170,6 +170,61 @@ class PortalIntegrationTest {
         checkupPut("/internal-costs",2024,Map.of("items",List.of(),"version",2),403);
         mvc.perform(put("/api/portal/checkups/internal-costs").param("year","2024").contentType(MediaType.APPLICATION_JSON).content("{\"items\":[]}")).andExpect(status().isUnauthorized());
     }
+    @Test void collectionStatusAndCombinedFiltersPersistByYearAndDriveSummaryAndExports()throws Exception {
+        var service=context.getBean(silmu.portal.checkup.CheckupService.class);
+        var values=CheckupWorkbookTest.valid();values[0]="Alice";values[4]="기본검진";
+        service.upload(2024,"a.xlsx",CheckupWorkbookTest.file(values),actor,"127.0.0.1");
+        long alice=checkupDashboard(2024).path("rows").get(0).path("id").asLong();
+        service.upload(2025,"a.xlsx",CheckupWorkbookTest.file(values),actor,"127.0.0.1");
+        values[0]="Bob";values[2]="남";values[4]="고급검진";
+        service.upload(2024,"b.xlsx",CheckupWorkbookTest.file(values),actor,"127.0.0.1");
+        values[0]="Charlie";values[2]="";values[4]="미지정 검진";
+        service.upload(2024,"c.xlsx",CheckupWorkbookTest.file(values),actor,"127.0.0.1");
+        checkupPut("/products/BASIC",2024,Map.of("cost","101","price","201"),200);
+        checkupPut("/products/ADVANCED",2024,Map.of("cost","200","price","400"),200);
+        checkupPut("/internal-costs",2024,Map.of("items",List.of(Map.of("name","관리비","percent","10"))),200);
+        assertThat(checkupDashboard(2024).path("rows").findValues("collected")).allMatch(n->!n.asBoolean());
+        assertThat(checkupDashboard(2024).path("totals").path("totalCost").isNull()).isTrue();
+        checkupPut("/"+alice+"/collection",2024,Map.of("collected",true,"version",0),200);
+        var paid=filteredCheckups(2024,"payment","PAID");assertThat(paid.path("rows").size()).isEqualTo(1);
+        assertThat(paid.path("totals").path("totalCost").asText()).isEqualTo("101");assertThat(paid.path("totals").path("internalCost").asText()).isEqualTo("10");assertThat(paid.path("totals").path("margin").asText()).isEqualTo("90");
+        assertThat(paid.path("rows").get(0).path("collectionVersion").asLong()).isEqualTo(1);
+        assertThat(paid.path("rows").get(0).path("detailsVersion").asLong()).isZero();
+        assertThat(filteredCheckups(2024,"payment","UNPAID","products","ADVANCED","gender","남","search","bob").path("rows").get(0).path("name").asText()).isEqualTo("Bob");
+        assertThat(filteredCheckups(2024,"products","BASIC","products","ADVANCED").path("totals").path("people").asInt()).isEqualTo(2);
+        assertThat(filteredCheckups(2024,"payment","PAID","products","ADVANCED").path("rows")).isEmpty();
+        assertThat(filteredCheckups(2024,"products","NONE","gender","UNSET").path("rows").get(0).path("name").asText()).isEqualTo("Charlie");
+        assertThat(filteredCheckups(2024,"search","1990-02-28").path("rows").size()).isEqualTo(3);
+        assertThat(filteredCheckups(2025,"payment","PAID").path("rows")).isEmpty();
+        byte[] exported=mvc.perform(get("/api/portal/checkups/export").param("year","2024").param("payment","PAID").param("products","BASIC").header("Authorization",authorization)).andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray();
+        var entries=new silmu.portal.checkup.CheckupWorkbook().read("filtered.xlsx",exported);assertThat(entries).hasSize(1);assertThat(entries.getFirst().recipient().name()).isEqualTo("Alice");
+        checkupPut("/"+alice+"/collection",2024,Map.of("collected",false,"version",0),409);
+        checkupPut("/"+alice+"/collection",2025,Map.of("collected",false,"version",1),404);
+        checkupPut("/"+alice+"/collection",2024,Map.of("collected",false,"version",1),200);
+        assertThat(filteredCheckups(2024,"payment","PAID").path("rows")).isEmpty();
+        checkupPut("/"+alice+"/collection",2024,Map.of("collected",true,"version",2),200);
+        assertThat(filteredCheckups(2024,"payment","PAID").path("rows").size()).isEqualTo(1);
+    }
+    @Test void collectionWritesAndFiltersValidateInputsAndCurrentPermissions()throws Exception {
+        context.getBean(silmu.portal.checkup.CheckupService.class).upload(2024,"a.xlsx",CheckupWorkbookTest.file("Test"),actor,"127.0.0.1");
+        long id=checkupDashboard(2024).path("rows").get(0).path("id").asLong();
+        checkupPut("/"+id+"/collection",2024,Map.of("version",0),400);
+        checkupPut("/"+id+"/collection",2024,Map.of("collected",true,"version",-1),400);
+        checkupPut("/"+Long.MAX_VALUE+"/collection",2024,Map.of("collected",true,"version",0),404);
+        for(var query:List.of(Map.entry("payment","INVALID"),Map.entry("products","UNKNOWN"),Map.entry("gender","UNKNOWN"),Map.entry("search","x".repeat(101))))
+            mvc.perform(get("/api/portal/checkups/dashboard").param("year","2024").param(query.getKey(),query.getValue()).header("Authorization",authorization)).andExpect(status().isBadRequest());
+        jdbc.update("UPDATE admin_user SET role_group_id=(SELECT id FROM role_group WHERE code='VIEWER') WHERE id=?",actor);em.clear();
+        checkupPut("/"+id+"/collection",2024,Map.of("collected",true,"version",0),403);
+        assertThat(filteredCheckups(2024,"payment","UNPAID").path("rows").size()).isEqualTo(1);
+        jdbc.update("UPDATE page_permission SET can_edit=TRUE,can_view=FALSE WHERE page_id=(SELECT id FROM page WHERE page_code='HC-01') AND role_group_id=(SELECT id FROM role_group WHERE code='VIEWER')");
+        checkupPut("/"+id+"/collection",2024,Map.of("collected",true,"version",0),403);
+        mvc.perform(put("/api/portal/checkups/"+id+"/collection").param("year","2024").contentType(MediaType.APPLICATION_JSON).content("{\"collected\":true,\"version\":0}")).andExpect(status().isUnauthorized());
+    }
+    JsonNode filteredCheckups(int year,String... params)throws Exception {
+        var request=get("/api/portal/checkups/dashboard").param("year",Integer.toString(year)).header("Authorization",authorization);
+        for(int i=0;i<params.length;i+=2)request.param(params[i],params[i+1]);
+        return json.readTree(mvc.perform(request).andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));
+    }
     JsonNode checkupDashboard(int year)throws Exception{return json.readTree(mvc.perform(get("/api/portal/checkups/dashboard").param("year",Integer.toString(year)).header("Authorization",authorization)).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store")).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));}
     void checkupPut(String path,int year,Object form,int expected)throws Exception{mvc.perform(put("/api/portal/checkups"+path).param("year",Integer.toString(year)).header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(form))).andExpect(status().is(expected));}
     @Test void annualCheckupPricesMultiSelectionsAndPersonalAmountsRecalculateExactTotals()throws Exception {

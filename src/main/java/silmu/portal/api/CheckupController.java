@@ -27,17 +27,23 @@ public class CheckupController {
         actors.require(auth, "HC-01", PermissionAction.VIEW);
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(planning.dashboard(year).rows());
     }
-    @GetMapping("/dashboard") public ResponseEntity<CheckupPlanningModels.Dashboard> dashboard(Authentication auth,@RequestParam(required=false)Integer year) {
-        actors.require(auth,"HC-01",PermissionAction.VIEW);return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(planning.dashboard(year));
+    @GetMapping("/dashboard") public ResponseEntity<CheckupPlanningModels.Dashboard> dashboard(Authentication auth,@RequestParam(required=false)Integer year,
+        @RequestParam(defaultValue="ALL")CheckupPlanningModels.PaymentFilter payment,@RequestParam(required=false)List<String> products,@RequestParam(defaultValue="")String gender,@RequestParam(defaultValue="")String search) {
+        actors.require(auth,"HC-01",PermissionAction.VIEW);return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(planning.dashboard(year,new CheckupPlanningModels.Filters(payment,products,gender,search)));
     }
     @PutMapping("/{id}/details") public void details(Authentication auth,@PathVariable long id,@RequestParam int year,@Valid @RequestBody CheckupService.DetailsInput input,HttpServletRequest request) {
         actors.require(auth,"HC-01",PermissionAction.VIEW);long actor=actors.require(auth,"HC-01",PermissionAction.EDIT);
         service.update(id,planning.year(year),input,actor,request.getRemoteAddr());
     }
     @GetMapping("/export") public ResponseEntity<byte[]> export(Authentication auth,@RequestParam(required=false)Integer year,
-        @RequestParam(defaultValue="DASH")CheckupWorkbook.OutputFormat birthFormat,@RequestParam(defaultValue="DASH")CheckupWorkbook.OutputFormat phoneFormat,HttpServletRequest request) {
+        @RequestParam(defaultValue="DASH")CheckupWorkbook.OutputFormat birthFormat,@RequestParam(defaultValue="DASH")CheckupWorkbook.OutputFormat phoneFormat,@RequestParam(defaultValue="ALL")CheckupPlanningModels.PaymentFilter payment,
+        @RequestParam(required=false)List<String> products,@RequestParam(defaultValue="")String gender,@RequestParam(defaultValue="")String search,HttpServletRequest request) {
         actors.require(auth,"HC-01",PermissionAction.VIEW);long actor=actors.require(auth,"HC-01",PermissionAction.DOWNLOAD);
-        var file=planning.export(year,birthFormat,phoneFormat,actor,request.getRemoteAddr());return PortalAdminController.workbook(file.bytes(),file.name());
+        var file=planning.export(year,birthFormat,phoneFormat,new CheckupPlanningModels.Filters(payment,products,gender,search),actor,request.getRemoteAddr());return PortalAdminController.workbook(file.bytes(),file.name());
+    }
+    @PutMapping("/{id}/collection") public void collection(Authentication auth,@PathVariable long id,@RequestParam int year,@Valid @RequestBody CheckupPlanningModels.CollectionInput input,HttpServletRequest request) {
+        actors.require(auth,"HC-01",PermissionAction.VIEW);
+        long actor=actors.require(auth,"HC-01",PermissionAction.EDIT);planning.saveCollection(id,year,input,actor,request.getRemoteAddr());
     }
     @PutMapping("/internal-costs") public void internalCosts(Authentication auth,@RequestParam int year,@Valid @RequestBody CheckupPlanningModels.InternalCostsInput input,HttpServletRequest request) {
         actors.require(auth,"HC-01",PermissionAction.VIEW);

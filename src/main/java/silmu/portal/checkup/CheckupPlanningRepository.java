@@ -13,12 +13,13 @@ public class CheckupPlanningRepository {
     private final JdbcTemplate jdbc;
     public CheckupPlanningRepository(JdbcTemplate jdbc){this.jdbc=jdbc;}
     public record Price(Kind kind,BigDecimal cost,BigDecimal price,long version) {}
-    public record StoredRecipient(long id,byte[] details,int registrationYear,long detailsVersion) {
-        public StoredRecipient(long id,byte[] details,int registrationYear){this(id,details,registrationYear,0);}
+    public record StoredRecipient(long id,byte[] details,int registrationYear,long detailsVersion,boolean collected,long collectionVersion) {
+        public StoredRecipient(long id,byte[] details,int registrationYear,long detailsVersion){this(id,details,registrationYear,detailsVersion,false,0);}
+        public StoredRecipient(long id,byte[] details,int registrationYear){this(id,details,registrationYear,0,false,0);}
     }
     public record StoredSelection(long id,byte[] payload,long version) {}
     public List<StoredRecipient> recipients(int year) {
-        return jdbc.query("SELECT id,encrypted_details,checkup_year,version FROM checkup_recipient WHERE checkup_year=? ORDER BY id DESC",(r,n)->new StoredRecipient(r.getLong(1),r.getBytes(2),r.getInt(3),r.getLong(4)),year);
+        return jdbc.query("SELECT id,encrypted_details,checkup_year,version,collected,collection_version FROM checkup_recipient WHERE checkup_year=? ORDER BY id DESC",(r,n)->new StoredRecipient(r.getLong(1),r.getBytes(2),r.getInt(3),r.getLong(4),r.getBoolean(5),r.getLong(6)),year);
     }
     public List<Price> prices(int year) {
         return jdbc.query("SELECT product_kind,cost,price,version FROM checkup_product_price WHERE price_year=?",(r,n)->new Price(Kind.valueOf(r.getString(1)),r.getBigDecimal(2),r.getBigDecimal(3),r.getLong(4)),year);
@@ -43,6 +44,12 @@ public class CheckupPlanningRepository {
     public void saveInternalCosts(int year,String payload,Long version,long actor) {
         if(version==null)jdbc.update("INSERT INTO checkup_internal_cost(cost_year,payload,updated_by) VALUES (?,?,?)",year,payload,actor);
         else if(jdbc.update("UPDATE checkup_internal_cost SET payload=?,version=version+1,updated_by=?,updated_at=CURRENT_TIMESTAMP WHERE cost_year=? AND version=?",payload,actor,year,version)!=1)changed();
+    }
+    public void saveCollection(long id,int year,CollectionInput input) {
+        if(jdbc.update("UPDATE checkup_recipient SET collected=?,collection_version=collection_version+1 WHERE id=? AND checkup_year=? AND collection_version=?",input.collected(),id,year,input.version())!=1) {
+            if(jdbc.queryForList("SELECT id FROM checkup_recipient WHERE id=? AND checkup_year=?",Long.class,id,year).isEmpty())throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+            changed();
+        }
     }
     public void savePrice(int year,Kind kind,PriceInput input,long actor) {
         if(input.version()==null)jdbc.update("INSERT INTO checkup_product_price(price_year,product_kind,cost,price,updated_by) VALUES (?,?,?,?,?)",year,kind.name(),input.cost(),input.price(),actor);

@@ -10,7 +10,7 @@ provides the browser UI; Thymeleaf is used only for email and PDF rendering.
    `CARD_ENCRYPTION_KEY` and `CARD_SEARCH_HASH_KEY` are independent base64-encoded
    32-byte secrets. Keep them stable and backed up: changing them makes existing
    encrypted card/account numbers, attachments, and links unreadable or unmatchable.
-2. Start the backend. Flyway applies migrations through V34; V1 is unchanged.
+2. Start the backend. Flyway applies migrations through V35; V1 is unchanged.
    Use a dedicated Silmu database, not an existing cb-portal schema.
 3. Create an ADMIN explicitly with the existing `createUser` command if necessary.
 4. Link that exact JWT login to portal permissions explicitly:
@@ -352,3 +352,17 @@ null totals and item amounts. Rows retain their individual gross checkup margin;
 internal costs are calculated once at annual summary level. Existing years have
 no internal cost items until an administrator saves them. No prices or rates
 are seeded or copied to another year.
+
+## Roster collection status and filters
+
+V35 adds collected (default false) and collection_version to each annual roster
+recipient. PUT /api/portal/checkups/{id}/collection?year=2024 accepts collected
+and version, requires VIEW plus EDIT, checks the year and uses an independent
+optimistic version. Collection edits do not change detail or selection versions.
+Dashboard and export accept payment=ALL|PAID|UNPAID, repeated products IDs,
+gender (empty, male/female Korean label, or UNSET), and search up to 100 characters.
+Products use OR semantics, with NONE for unassigned/unrecognized products.
+Different filters combine with AND. Catalog IDs include archived products.
+Name, employee, relation, plan, date and phone text are searched case-insensitively.
+Totals and internal costs are recalculated from matched recipients; exports use
+the same filters. No filter retains the complete annual view.

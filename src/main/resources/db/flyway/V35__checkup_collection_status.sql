@@ -1,0 +1,3 @@
+ALTER TABLE checkup_recipient
+    ADD COLUMN collected BOOLEAN NOT NULL DEFAULT FALSE,
+    ADD COLUMN collection_version BIGINT NOT NULL DEFAULT 0;
