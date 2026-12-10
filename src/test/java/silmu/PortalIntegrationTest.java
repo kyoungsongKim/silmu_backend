@@ -507,6 +507,96 @@ class PortalIntegrationTest {
         org.mockito.Mockito.clearInvocations(smtp);assertThat(dispatcher.deliver().join()).isZero();org.mockito.Mockito.verifyNoInteractions(smtp);
         assertThat(jdbc.queryForObject("SELECT error_code FROM mail_log WHERE portal_request_id=?",String.class,inactive)).isEqualTo("RECIPIENT_INACTIVE");
     }
+    JsonNode casUpload(String[][] rows)throws Exception {
+        byte[] bytes;try(var book=new org.apache.poi.xssf.usermodel.XSSFWorkbook();var out=new java.io.ByteArrayOutputStream()) {
+            var sheet=book.createSheet("자유양식");for(int r=0;r<rows.length;r++){var row=sheet.createRow(r);for(int c=0;c<rows[r].length;c++)row.createCell(c).setCellValue(rows[r][c]);}book.write(out);bytes=out.toByteArray();
+        }
+        var response=mvc.perform(multipart("/api/portal/payroll/import").file(new MockMultipartFile("file","arbitrary.xlsx","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",bytes)).param("year","2026").header("Authorization",authorization)).andExpect(status().isOk()).andReturn();
+        return json.readTree(response.getResponse().getContentAsString(StandardCharsets.UTF_8));
+    }
+    Map<String,Object> casMapping(JsonNode upload,int end,String category,int month,List<?> choices) {
+        var map=new LinkedHashMap<String,Object>();map.put("ticket",upload.path("ticket").asText());map.put("sheet",0);map.put("startRow",1);map.put("endRow",end);map.put("nameColumn",1);map.put("amountColumns",List.of(2,3));map.put("category",category);map.put("month",month);map.put("part","AMOUNT");map.put("choices",choices);return map;
+    }
+    @Test void casGenericImportPreviewsThenSumsNamesAndOnlyReplacesSelectedMonth()throws Exception {
+        long person=postJson("/api/portal/payroll/people?year=2026",Map.of("code","0007","name","홍길동","agency","A"),authorization).path("id").asLong();
+        mvc.perform(put("/api/portal/payroll/people/"+person+"/CAS?year=2026").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("values",casValues(silmu.portal.payroll.CasModels.Category.CAS,"100","20"))))).andExpect(status().isOk());
+        var upload=casUpload(new String[][]{{"메모","이름","기본","수당"},{"a","홍 길동","1,000","200"},{"b","홍길동","300","-50"},{"c","새 이름","50","10"},{"","합계","1550","160"}});
+        var input=casMapping(upload,5,"CAS",2,List.of());var preview=postJson("/api/portal/payroll/import/preview",input,authorization);
+        assertThat(preview.path("problems").asInt()).isZero();assertThat(preview.path("creates").asInt()).isEqualTo(1);assertThat(preview.path("changes").get(0).path("after").asText()).isEqualTo("1450");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM cas_person WHERE settlement_year=2026",Integer.class)).isEqualTo(1);
+        assertThat(new String(jdbc.queryForObject("SELECT payload_enc FROM cas_import_ticket WHERE ticket=?",byte[].class,upload.path("ticket").asText()),StandardCharsets.UTF_8)).doesNotContain("홍길동");
+        var confirm=Map.of("ticket",upload.path("ticket").asText(),"version",preview.path("version").asLong());
+        assertThat(postJson("/api/portal/payroll/import/confirm",confirm,authorization).path("count").asInt()).isEqualTo(2);
+        assertThat(postJson("/api/portal/payroll/import/confirm",confirm,authorization).path("count").asInt()).isEqualTo(2);
+        var detail=mvc.perform(get("/api/portal/payroll/people/"+person+"/CAS?year=2026").header("Authorization",authorization)).andExpect(status().isOk()).andReturn();var values=json.readTree(detail.getResponse().getContentAsString()).path("values").path("months");
+        assertThat(values.get(0).path("amount").asText()).isEqualTo("100");assertThat(values.get(1).path("amount").asText()).isEqualTo("1450");assertThat(values.get(1).path("extra").asText()).isEqualTo("0");
+        assertThat(jdbc.queryForObject("SELECT OCTET_LENGTH(payload_enc) FROM cas_import_ticket WHERE ticket=?",Integer.class,upload.path("ticket").asText())).isZero();
+    }
+    @Test void casImportRequiresExplicitHomonymChoiceAndRejectsStalePlansAndExpiredTickets()throws Exception {
+        long a=postJson("/api/portal/payroll/people?year=2026",Map.of("code","A1","name","동명이인","agency","A"),authorization).path("id").asLong();
+        postJson("/api/portal/payroll/people?year=2026",Map.of("code","B1","name","동명이인","agency","B"),authorization);
+        var upload=casUpload(new String[][]{{"","동명이인","100","20"},{"","잘못된 금액","bad",""}});var input=casMapping(upload,2,"PREVIOUS",0,List.of());var preview=postJson("/api/portal/payroll/import/preview",input,authorization);
+        assertThat(preview.path("problems").asInt()).isEqualTo(2);
+        mvc.perform(post("/api/portal/payroll/import/confirm").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("ticket",upload.path("ticket").asText(),"version",preview.path("version").asLong())))).andExpect(status().isBadRequest());
+        input.put("choices",List.of(Map.of("row",1,"included",true,"personId",a,"create",false),Map.of("row",2,"included",false,"create",false)));var resolved=postJson("/api/portal/payroll/import/preview",input,authorization);assertThat(resolved.path("problems").asInt()).isZero();
+        mvc.perform(post("/api/portal/payroll/import/confirm").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("ticket",upload.path("ticket").asText(),"version",preview.path("version").asLong())))).andExpect(status().isConflict());
+        jdbc.update("UPDATE cas_person SET version=version+1 WHERE id=?",a);
+        mvc.perform(post("/api/portal/payroll/import/confirm").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("ticket",upload.path("ticket").asText(),"version",resolved.path("version").asLong())))).andExpect(status().isConflict());
+        jdbc.update("UPDATE cas_import_ticket SET expires_at='2000-01-01' WHERE ticket=?",upload.path("ticket").asText());
+        mvc.perform(post("/api/portal/payroll/import/preview").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(input))).andExpect(status().isGone());
+    }
+    @Test void casImportUsesOptionalCodesAndAgencyAndProtectsOwnerAndCurrentPermissions()throws Exception {
+        long person=postJson("/api/portal/payroll/people?year=2026",Map.of("code","0007","name","같은이름","agency","A"),authorization).path("id").asLong();
+        postJson("/api/portal/payroll/people?year=2026",Map.of("code","0008","name","같은이름","agency","B"),authorization);
+        var upload=casUpload(new String[][]{{"0007","같은이름","100","20","A"}});var input=casMapping(upload,1,"SALARY",4,List.of());input.put("codeColumn",0);input.put("agencyColumn",4);
+        var preview=postJson("/api/portal/payroll/import/preview",input,authorization);assertThat(preview.path("rows").get(0).path("personId").asLong()).isEqualTo(person);assertThat(preview.path("changes").get(0).path("code").asText()).isEqualTo("0007");
+        assertThatThrownBy(()->context.getBean(silmu.portal.payroll.CasImportService.class).sheet(upload.path("ticket").asText(),0,0,actor+999999)).isInstanceOf(org.springframework.web.server.ResponseStatusException.class).satisfies(ex->assertThat(((org.springframework.web.server.ResponseStatusException)ex).getStatusCode().value()).isEqualTo(404));
+        jdbc.update("UPDATE admin_user SET role_group_id=(SELECT id FROM role_group WHERE code='VIEWER') WHERE id=?",actor);em.clear();
+        mvc.perform(post("/api/portal/payroll/import/confirm").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("ticket",upload.path("ticket").asText(),"version",preview.path("version").asLong())))).andExpect(status().isForbidden());
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM cas_amount WHERE person_id=?",Integer.class,person)).isZero();
+    }
+    @Test void casImportDetectsNewNameAndAmountChangesSincePreview()throws Exception {
+        var upload=casUpload(new String[][]{{"","새 대상","100","20"}});var preview=postJson("/api/portal/payroll/import/preview",casMapping(upload,1,"CAS",1,List.of()),authorization);
+        long person=postJson("/api/portal/payroll/people?year=2026",Map.of("code","RACE","name","새 대상","agency",""),authorization).path("id").asLong();
+        mvc.perform(post("/api/portal/payroll/import/confirm").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("ticket",upload.path("ticket").asText(),"version",preview.path("version").asLong())))).andExpect(status().isConflict());
+        var second=casUpload(new String[][]{{"","새 대상","200","30"}});var matched=postJson("/api/portal/payroll/import/preview",casMapping(second,1,"CAS",2,List.of()),authorization);
+        mvc.perform(put("/api/portal/payroll/people/"+person+"/CAS?year=2026").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("values",casValues(silmu.portal.payroll.CasModels.Category.CAS,"50","0"))))).andExpect(status().isOk());
+        mvc.perform(post("/api/portal/payroll/import/confirm").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("ticket",second.path("ticket").asText(),"version",matched.path("version").asLong())))).andExpect(status().isConflict());
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM cas_person WHERE settlement_year=2026",Integer.class)).isEqualTo(1);
+    }
+    Map<String,Object> casValues(silmu.portal.payroll.CasModels.Category category,String amount,String extra) {
+        if(category==silmu.portal.payroll.CasModels.Category.PREVIOUS)return Map.of("months",List.of(),"annual",amount);
+        return Map.of("months",java.util.stream.IntStream.rangeClosed(1,12).mapToObj(month->{var value=new HashMap<String,Object>();value.put("month",month);value.put("amount",month==1?amount:"0");if(category.dual())value.put("extra",month==1?extra:"0");return value;}).toList());
+    }
+    @Test void casSeparatesNamesByCodeAndYearAndProtectsIndependentAmountVersions()throws Exception {
+        long first=postJson("/api/portal/payroll/people?year=2026",Map.of("code","001","name","Same Name","agency","Agency"),authorization).path("id").asLong();
+        long second=postJson("/api/portal/payroll/people?year=2026",Map.of("code","002","name","Same Name","agency","Agency"),authorization).path("id").asLong();assertThat(second).isNotEqualTo(first);
+        mvc.perform(post("/api/portal/payroll/people").param("year","2026").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("code","001","name","Other")))).andExpect(status().isConflict());
+        postJson("/api/portal/payroll/people?year=2027",Map.of("code","001","name","Next year"),authorization);
+        for(var category:silmu.portal.payroll.CasModels.Category.values()) {
+            String amount=category==silmu.portal.payroll.CasModels.Category.CAS?"2000":category==silmu.portal.payroll.CasModels.Category.SALARY?"1000":category==silmu.portal.payroll.CasModels.Category.PREVIOUS?"100":"0";
+            mvc.perform(put("/api/portal/payroll/people/"+first+"/"+category).param("year","2026").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("values",casValues(category,amount,"0"))))).andExpect(status().isOk());
+        }
+        var dashboard=json.readTree(mvc.perform(get("/api/portal/payroll").param("year","2026").param("search","001").header("Authorization",authorization)).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store")).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));
+        var row=dashboard.path("rows").get(0);assertThat(row.path("code").asText()).isEqualTo("001");assertThat(row.path("difference").asText()).isEqualTo("900");assertThat(row.path("classification").asText()).isEqualTo("REFUND");assertThat(row.path("version").asLong()).isZero();
+        byte[] encrypted=jdbc.queryForObject("SELECT amounts_enc FROM cas_amount WHERE person_id=? AND category='SALARY'",byte[].class,first);assertThat(new String(encrypted,StandardCharsets.UTF_8)).doesNotContain("months");
+        var detail=json.readTree(mvc.perform(get("/api/portal/payroll/people/"+first+"/HEALTH").param("year","2026").header("Authorization",authorization)).andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));assertThat(detail.path("values").path("months").size()).isEqualTo(12);assertThat(detail.path("values").path("months").get(0).path("amount").asText()).isEqualTo("0");
+        var update=Map.of("values",casValues(silmu.portal.payroll.CasModels.Category.SALARY,"3000",null),"version",0);
+        mvc.perform(put("/api/portal/payroll/people/"+first+"/SALARY").param("year","2026").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(update))).andExpect(status().isOk());
+        mvc.perform(put("/api/portal/payroll/people/"+first+"/SALARY").param("year","2026").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(update))).andExpect(status().isConflict());
+        mvc.perform(get("/api/portal/payroll/people/"+first+"/SALARY").param("year","2027").header("Authorization",authorization)).andExpect(status().isNotFound());
+        mvc.perform(put("/api/portal/payroll/people/"+first).param("year","2026").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("code","001","name","Renamed","agency","New Agency","version",0)))).andExpect(status().isOk());
+        assertThat(json.readTree(mvc.perform(get("/api/portal/payroll").param("year","2026").param("search","New Agency").header("Authorization",authorization)).andExpect(status().isOk()).andReturn().getResponse().getContentAsString()).path("rows").get(0).path("difference").asText()).isEqualTo("-1100");
+    }
+    @Test void casRejectsInvalidMonthlyValuesAndReadOnlyWrites()throws Exception {
+        long id=postJson("/api/portal/payroll/people?year=2026",Map.of("code","CHECK"),authorization).path("id").asLong();
+        for(String amount:List.of("1.5","1000000000000000"))mvc.perform(put("/api/portal/payroll/people/"+id+"/SALARY").param("year","2026").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("values",casValues(silmu.portal.payroll.CasModels.Category.SALARY,amount,null))))).andExpect(status().isBadRequest());
+        mvc.perform(put("/api/portal/payroll/people/"+id+"/SALARY").param("year","2026").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content("{\"values\":{\"months\":[{\"month\":1,\"amount\":0}]}}")).andExpect(status().isBadRequest());
+        jdbc.update("UPDATE admin_user SET role_group_id=(SELECT id FROM role_group WHERE code='VIEWER') WHERE id=?",actor);em.clear();
+        mvc.perform(get("/api/portal/payroll/people/"+id+"/SALARY").param("year","2026").header("Authorization",authorization)).andExpect(status().isOk()).andExpect(jsonPath("$.configured").value(false));
+        mvc.perform(put("/api/portal/payroll/people/"+id+"/SALARY").param("year","2026").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("values",casValues(silmu.portal.payroll.CasModels.Category.SALARY,"0",null))))).andExpect(status().isForbidden());
+        mvc.perform(get("/api/portal/payroll")).andExpect(status().isUnauthorized());
+    }
     @BeforeEach void fixture(){login="portal-"+UUID.randomUUID();jdbc.update("INSERT INTO silmu_users(id,name,password_hash,role,enabled) VALUES (?,'Portal Test',?,'ADMIN',TRUE)",login,passwords.encode("Portal-test-password!"));jdbc.update("INSERT INTO admin_user(login_id,password_hash,name,email,role_group_id) SELECT ?,?,'Portal Test',?,id FROM role_group WHERE code='SUPER_ADMIN'",login,passwords.encode("Portal-test-password!"),login+"@example.invalid");actor=jdbc.queryForObject("SELECT id FROM admin_user WHERE login_id=?",Long.class,login);authorization="Bearer "+jwt.createToken(login);}
     Map<String,Object> member(String name,String email,String card){var f=new HashMap<String,Object>();f.put("name",name);f.put("email",email);f.put("unitName","Portal Test Unit");f.put("lang","KO");f.put("pin","1234");f.put("status","ACTIVE");f.put("cardNo",card);f.put("bankName","Test Bank");f.put("accountNo",card.substring(8));f.put("contractStart","2026-01-01");f.put("contractEnd","2026-12-31");f.put("remainingPoints",1000);f.put("cardLimit",5000000);return f;}
     JsonNode postJson(String path,Object data,String token)throws Exception{return json.readTree(mvc.perform(post(path).header("Authorization",token).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(data))).andExpect(status().is2xxSuccessful()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));}
