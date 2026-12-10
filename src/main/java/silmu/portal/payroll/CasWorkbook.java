@@ -33,16 +33,21 @@ public class CasWorkbook {
         try(var book=open(source.filename(),source.bytes())) {
             var sheet=sheet(book,mapping.sheet());int count=sheet.getLastRowNum()+1,columns=columns(sheet);
             if(mapping.startRow()>mapping.endRow()||mapping.endRow()>count||mapping.endRow()-mapping.startRow()>=10000)bad("cas.range");
-            var indices=new ArrayList<Integer>();indices.add(mapping.nameColumn());indices.addAll(mapping.amountColumns());if(mapping.codeColumn()!=null)indices.add(mapping.codeColumn());if(mapping.agencyColumn()!=null)indices.add(mapping.agencyColumn());
+            var moneyColumns=new ArrayList<>(mapping.amountColumns());
+            if(mapping.monthColumns()!=null)for(var month:mapping.monthColumns()){if(month.amountColumn()!=null)moneyColumns.add(month.amountColumn());if(month.extraColumn()!=null)moneyColumns.add(month.extraColumn());}
+            var indices=new ArrayList<Integer>();indices.add(mapping.nameColumn());indices.addAll(moneyColumns);if(mapping.codeColumn()!=null)indices.add(mapping.codeColumn());if(mapping.agencyColumn()!=null)indices.add(mapping.agencyColumn());
             if(indices.stream().anyMatch(i->i<0||i>=columns)||new HashSet<>(indices).size()!=indices.size())bad("cas.columns");
             var result=new ArrayList<InputRow>();var format=format();
             for(int r=mapping.startRow()-1;r<mapping.endRow();r++) {
                 var row=sheet.getRow(r);String name=text(row,mapping.nameColumn(),format),code=mapping.codeColumn()==null?"":text(row,mapping.codeColumn(),format),agency=mapping.agencyColumn()==null?"":text(row,mapping.agencyColumn(),format);
-                if(name.isBlank()&&code.isBlank()&&agency.isBlank()&&mapping.amountColumns().stream().allMatch(c->text(row,c,format).isBlank()))continue;
-                BigDecimal amount=BigDecimal.ZERO;String error=null;
-                try{for(int column:mapping.amountColumns())amount=amount.add(amount(row==null?null:row.getCell(column)));}
+                if(name.isBlank()&&code.isBlank()&&agency.isBlank()&&moneyColumns.stream().allMatch(c->text(row,c,format).isBlank()))continue;
+                BigDecimal amount=BigDecimal.ZERO;String error=null;var months=new ArrayList<ImportedMonth>();
+                try {
+                    for(int column:moneyColumns)amount=amount.add(amount(row==null?null:row.getCell(column)));
+                    if(mapping.monthColumns()!=null)for(var month:mapping.monthColumns())months.add(new ImportedMonth(month.month(),month.amountColumn()==null?null:amount(row==null?null:row.getCell(month.amountColumn())),month.extraColumn()==null?null:amount(row==null?null:row.getCell(month.extraColumn()))));
+                }
                 catch(RuntimeException ex){error="cas.amount";amount=null;}
-                result.add(new InputRow(r+1,name,code,agency,amount,error));
+                result.add(new InputRow(r+1,name,code,agency,amount,error,months));
             }
             if(result.size()>5000)bad("cas.limit");if(result.isEmpty())bad("cas.empty");return result;
         }catch(IOException ex){throw invalid("cas.file");}

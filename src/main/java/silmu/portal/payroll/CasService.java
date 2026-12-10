@@ -65,8 +65,14 @@ public class CasService {
     }
     static Values values(Category category,Values input) {
         if(input==null||input.months()==null)invalid("cas.amount");
-        if(!category.monthly()){if(!input.months().isEmpty()||input.annual()==null)invalid("cas.amount");return new Values(List.of(),won(input.annual()));}
-        if(input.annual()!=null||input.months().size()!=12)invalid("cas.months");
+        if(!category.monthly()){if(!input.months().isEmpty()||input.annual()==null||input.annualExtra()!=null)invalid("cas.amount");return new Values(List.of(),won(input.annual()));}
+        if(input.annual()!=null) {
+            if(category.columnMonthly())invalid("cas.amount");
+            var monthly=values(category,new Values(input.months(),null));
+            if(!category.dual()&&input.annualExtra()!=null&&input.annualExtra().signum()!=0)invalid("cas.amount");
+            return new Values(monthly.months(),won(input.annual()),category.dual()?won(input.annualExtra()==null?BigDecimal.ZERO:input.annualExtra()):null);
+        }
+        if(input.annualExtra()!=null||input.months().size()!=12)invalid("cas.months");
         var seen=new HashSet<Integer>();var result=new ArrayList<Month>();
         for(var month:input.months()) {
             if(month==null||month.month()<1||month.month()>12||!seen.add(month.month()))invalid("cas.months");
@@ -80,10 +86,10 @@ public class CasService {
         return category.monthly()?new Values(IntStream.rangeClosed(1,12).mapToObj(month->new Month(month,BigDecimal.ZERO,category.dual()?BigDecimal.ZERO:null)).toList(),null):new Values(List.of(),BigDecimal.ZERO);
     }
     static BigDecimal total(Values values) {
-        if(values.annual()!=null)return values.annual();
+        if(values.annual()!=null)return values.annual().add(values.annualExtra()==null?BigDecimal.ZERO:values.annualExtra());
         return values.months().stream().map(m->m.amount().add(m.extra()==null?BigDecimal.ZERO:m.extra())).reduce(BigDecimal.ZERO,BigDecimal::add);
     }
-    static ValueView view(Values values){return new ValueView(values.months().stream().map(m->new MonthValue(m.month(),money(m.amount()),money(m.extra()))).toList(),money(values.annual()));}
+    static ValueView view(Values values){return new ValueView(values.months().stream().map(m->new MonthValue(m.month(),money(m.amount()),money(m.extra()))).toList(),money(values.annual()),money(values.annualExtra()));}
     private static BigDecimal won(BigDecimal value) {
         if(value==null)invalid("cas.amount");
         try{value=value.setScale(0,RoundingMode.UNNECESSARY);}catch(ArithmeticException ex){invalid("cas.amount");}

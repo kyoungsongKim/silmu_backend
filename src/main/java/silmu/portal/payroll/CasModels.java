@@ -16,16 +16,19 @@ public final class CasModels {
         public final String label,first,second;
         Category(String label,String first,String second){this.label=label;this.first=first;this.second=second;}
         public boolean monthly(){return this!=PREVIOUS;}
+        public boolean columnMonthly(){return this==CAS||this==SALARY||this==RETIREMENT;}
         public boolean dual(){return second!=null;}
     }
     public record Profile(@NotBlank @Size(max=64) String code,@Size(max=100) String name,@Size(max=200) String agency) {}
     public record ProfileInput(@NotBlank @Size(max=64) String code,@Size(max=100) String name,@Size(max=200) String agency,@PositiveOrZero Long version) {}
     public record Month(@Min(1) @Max(12) int month,@NotNull @Digits(integer=15,fraction=0) BigDecimal amount,@Digits(integer=15,fraction=0) BigDecimal extra) {}
-    public record Values(@NotNull @Size(max=12) List<@NotNull @Valid Month> months,@Digits(integer=15,fraction=0) BigDecimal annual) {}
+    public record Values(@NotNull @Size(max=12) List<@NotNull @Valid Month> months,@Digits(integer=15,fraction=0) BigDecimal annual,@Digits(integer=15,fraction=0) BigDecimal annualExtra) {
+        public Values(List<Month> months,BigDecimal annual){this(months,annual,null);}
+    }
     public record AmountInput(@NotNull @Valid Values values,@PositiveOrZero Long version) {}
     public record Row(long id,String code,String name,String agency,long version,Map<Category,String> totals,String deductions,String difference,String classification,int missing) {}
     public record Dashboard(int year,List<Row> rows) {}
     public record MonthValue(int month,String amount,String extra) {}
-    public record ValueView(List<MonthValue> months,String annual) {}
+    public record ValueView(List<MonthValue> months,String annual,String annualExtra) {}
     public record Detail(int year,long personId,Category category,ValueView values,Long version,boolean configured,String total) {}
 }

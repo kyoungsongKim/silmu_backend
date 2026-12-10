@@ -37,6 +37,7 @@ public class CasImportService {
     public static String normalizeName(String text){return Normalizer.normalize(Objects.toString(text,""),Normalizer.Form.NFKC).replaceAll("[\\s\\p{Z}]+","").toLowerCase(Locale.ROOT);}
     private static final class Group {
         final String key;final PersonData person;Profile profile;final CasRepository.Amount saved;final Values original;BigDecimal sum=BigDecimal.ZERO;int rows;
+        final Map<Integer,ImportedMonth> months=new TreeMap<>();
         Group(String key,PersonData person,Profile profile,CasRepository.Amount saved,Values original){this.key=key;this.person=person;this.profile=profile;this.saved=saved;this.original=original;}
     }
     public CasImportModels.Preview map(Mapping input,long actor) {
@@ -73,13 +74,24 @@ public class CasImportService {
             else if(!normalizeName(group.profile.name()).equals(normalizeName(profile.name()))||(!group.profile.agency().isBlank()&&!profile.agency().isBlank()&&!normalizeName(group.profile.agency()).equals(normalizeName(profile.agency())))){problems++;matched.add(new MatchRow(row.row(),row.name(),CasService.money(row.amount()),true,"INVALID",null,List.of(),"","cas.profileMismatch"));continue;}
             if(group.person==null&&group.profile.agency().isBlank()&&!profile.agency().isBlank())group.profile=new Profile(group.profile.code(),group.profile.name(),profile.agency());
             group.sum=group.sum.add(row.amount());group.rows++;
+            for(var m:row.months())group.months.merge(m.month(),m,(a,b)->new ImportedMonth(a.month(),add(a.amount(),b.amount()),add(a.extra(),b.extra())));
             matched.add(new MatchRow(row.row(),row.name(),CasService.money(row.amount()),true,person==null?"NEW":"MATCHED",person==null?null:person.stored().id(),candidates.stream().map(p->p.stored().id()).toList(),group.profile.code(),""));
         }
         var targets=new ArrayList<Target>();var changes=new ArrayList<Change>();int creates=0;
         for(var group:groups.values()) {
-            var values=replace(group.original,input.category(),input.month(),input.part(),group.sum);var profile=group.profile;
+            var values=input.monthColumns()==null?replace(group.original,input.category(),input.month(),input.part(),group.sum):replaceMonths(group.original,input.category(),group.months);var profile=group.profile;
             targets.add(new Target(group.key,group.person==null?null:group.person.stored().id(),group.person==null?null:group.person.stored().version(),group.saved==null?null:group.saved.version(),profile,values,people.values().stream().filter(p->normalizeName(p.profile().name()).equals(normalizeName(profile.name()))).map(p->p.stored().id()).sorted().toList()));
-            changes.add(new Change(profile.code(),profile.name(),profile.agency(),group.rows,group.person==null,group.saved==null?null:CasService.money(selected(group.original,input.category(),input.month(),input.part())),CasService.money(group.sum)));
+            var monthlyChanges=new ArrayList<MonthChange>();BigDecimal before;
+            if(input.monthColumns()==null)before=selected(group.original,input.category(),input.month(),input.part());
+            else {
+                before=BigDecimal.ZERO;
+                for(var m:group.months.values()) {
+                    var old=group.original.months().get(m.month()-1);
+                    if(m.amount()!=null)before=before.add(old.amount());if(m.extra()!=null)before=before.add(old.extra());
+                    monthlyChanges.add(new MonthChange(m.month(),m.amount()==null||group.saved==null?null:CasService.money(old.amount()),CasService.money(m.amount()),m.extra()==null||group.saved==null?null:CasService.money(old.extra()),CasService.money(m.extra())));
+                }
+            }
+            changes.add(new Change(profile.code(),profile.name(),profile.agency(),group.rows,group.person==null,group.saved==null?null:CasService.money(before),CasService.money(group.sum),monthlyChanges));
             if(group.person==null)creates++;
         }
         if(targets.isEmpty()&&problems==0)CasService.invalid("cas.empty");
@@ -111,14 +123,32 @@ public class CasImportService {
         return new CasImportModels.Count(plan.targets().size());
     }
     private void validate(Mapping input) {
-        if(input.category().monthly()?input.month()<1:input.month()!=0)CasService.invalid("cas.months");
+        if(input.monthColumns()!=null) {
+            if(!input.category().columnMonthly()||!input.amountColumns().isEmpty()||input.month()!=0||input.part()!=Part.AMOUNT||input.monthColumns().isEmpty())CasService.invalid("cas.columns");
+            var months=new HashSet<Integer>();for(var m:input.monthColumns())if(!months.add(m.month())||(m.amountColumn()==null&&m.extraColumn()==null)||(!input.category().dual()&&m.extraColumn()!=null))CasService.invalid("cas.columns");
+        }else {
+            if(input.amountColumns().isEmpty())CasService.invalid("cas.columns");
+            if(input.month()==0?input.category().columnMonthly():!input.category().monthly())CasService.invalid("cas.months");
+        }
         if(input.part()==Part.EXTRA&&!input.category().dual())CasService.invalid("cas.amount");
     }
+    private static BigDecimal add(BigDecimal a,BigDecimal b){return a==null?b:b==null?a:a.add(b);}
+    static Values replaceMonths(Values values,Category category,Map<Integer,ImportedMonth> months) {
+        return CasService.values(category,new Values(values.months().stream().map(old->{var m=months.get(old.month());return m==null?old:new Month(old.month(),m.amount()==null?old.amount():m.amount(),m.extra()==null?old.extra():m.extra());}).toList(),null));
+    }
+    private static BigDecimal component(Values values,Part part) {
+        if(values.annual()!=null)return part==Part.AMOUNT?values.annual():values.annualExtra()==null?BigDecimal.ZERO:values.annualExtra();
+        return values.months().stream().map(m->part==Part.AMOUNT?m.amount():m.extra()==null?BigDecimal.ZERO:m.extra()).reduce(BigDecimal.ZERO,BigDecimal::add);
+    }
     static BigDecimal selected(Values values,Category category,int month,Part part) {
-        if(!category.monthly())return values.annual();var value=values.months().stream().filter(m->m.month()==month).findFirst().orElseThrow();return part==Part.AMOUNT?value.amount():value.extra();
+        if(month==0)return component(values,part);
+        if(values.annual()!=null)CasService.invalid("cas.annualMode");
+        var value=values.months().stream().filter(m->m.month()==month).findFirst().orElseThrow();return part==Part.AMOUNT?value.amount():value.extra();
     }
     static Values replace(Values values,Category category,int month,Part part,BigDecimal amount) {
         if(!category.monthly())return CasService.values(category,new Values(List.of(),amount));
+        if(month==0)return CasService.values(category,new Values(values.months(),part==Part.AMOUNT?amount:component(values,Part.AMOUNT),category.dual()?(part==Part.EXTRA?amount:component(values,Part.EXTRA)):null));
+        if(values.annual()!=null)CasService.invalid("cas.annualMode");
         return CasService.values(category,new Values(values.months().stream().map(m->m.month()!=month?m:new Month(month,part==Part.AMOUNT?amount:m.amount(),part==Part.EXTRA?amount:m.extra())).toList(),null));
     }
     private CasRepository.Ticket active(String key,long actor){var ticket=repository.ticket(key,actor);if(ticket.confirmedAt()!=null)throw new ResponseStatusException(HttpStatus.CONFLICT,"cas.importUsed");notExpired(ticket);return ticket;}
