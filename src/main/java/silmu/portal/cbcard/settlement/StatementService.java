@@ -20,9 +20,11 @@ public class StatementService {
     private final SettlementRepository db;private final SettingRepository settings;private final SecretCrypto crypto;
     private final SettlementMailService mail;private final AuditService audit;private final Clock clock;
     private final StatementHistoryService histories;
-    public StatementService(SettlementRepository db,SettingRepository settings,SecretCrypto crypto,SettlementMailService mail,AuditService audit,Clock clock,StatementHistoryService histories) {
+    private final PointService points;
+    public StatementService(SettlementRepository db,SettingRepository settings,SecretCrypto crypto,SettlementMailService mail,AuditService audit,Clock clock,StatementHistoryService histories,PointService points) {
         this.db=db;this.settings=settings;this.crypto=crypto;this.mail=mail;this.audit=audit;this.clock=clock;
         this.histories=histories;
+        this.points=points;
     }
     public int issue(String month,Long actor,String ip) {
         YearMonth period;try{period=YearMonth.parse(month);}catch(Exception ex){bad("cb.invalid");return 0;}
@@ -62,7 +64,8 @@ public class StatementService {
     }
     private StatementView view(Statement s) {
         var user=db.get(Member.class,s.cardUserId);var unit=db.get(Unit.class,user.businessUnitId);
-        return new StatementView(s.id,user.id,user.name,unit.name,s.yearMonth,s.totalAmount,s.status,s.dueAt,s.submittedAt,s.isLate,s.lateWaived,s.rejectionReason,s.version,s.smsFeeCas,s.reissueCount,s.reissuedAt,s.reissueReason,s.issuedAt,s.pointsUsageAmount);
+        String debited=points.net(s.id);
+        return new StatementView(s.id,user.id,user.name,unit.name,s.yearMonth,s.totalAmount,s.status,s.dueAt,s.submittedAt,s.isLate,s.lateWaived,s.rejectionReason,s.version,s.smsFeeCas,s.reissueCount,s.reissuedAt,s.reissueReason,s.issuedAt,s.pointsUsageAmount,debited);
     }
     public Detail detail(long id) {
         var s=db.get(Statement.class,id);
@@ -75,7 +78,7 @@ public class StatementService {
         }).toList();
         Long points=cardIds.stream().map(card->db.get(Card.class,card).remainingPoints)
             .filter(Objects::nonNull).reduce(Long::sum).orElse(null);
-        return new Detail(view(s),lines,points);
+        return new Detail(view(s),lines,points,this.points.cards(s));
     }
     private List<Tx> unlinked(Statement statement) {
         var month=YearMonth.parse(statement.yearMonth);
@@ -113,6 +116,7 @@ public class StatementService {
         statement.totalAmount=total.add(statement.smsFeeCas);
         if(statement.totalAmount.precision()>15)bad("cb.invalidReissue");
         if(statement.submittedAt==null&&!"APPROVED".equals(statement.status))markLate(statement,LocalDateTime.now(clock));
+        points.restore(statement,actor,ip);points.clear(statement);
         statement.status="DRAFT";statement.submittedAt=null;
         statement.approvedAt=null;statement.approvedBy=null;statement.rejectionReason=null;
         statement.reissueCount++;statement.reissuedAt=LocalDateTime.now(clock);statement.reissueReason=reason.trim();statement.dueAt=due;
@@ -121,9 +125,12 @@ public class StatementService {
         db.flush();
     }
     public void review(long id,long version,boolean approve,String reason,long actor,String ip) {
+        review(id,version,approve,reason,actor,ip,null,null);
+    }
+    public void review(long id,long version,boolean approve,String reason,long actor,String ip,List<PointModels.Allocation> allocations,Map<Long,Long> cardVersions) {
         var s=db.lock(Statement.class,id);version(s,version);
         if(!"SUBMITTED".equals(s.status))bad("cb.state");
-        if(approve){s.status="APPROVED";s.approvedBy=actor;s.approvedAt=LocalDateTime.now(clock);}
+        if(approve){points.approve(s,allocations,cardVersions,actor,ip);s.status="APPROVED";s.approvedBy=actor;s.approvedAt=LocalDateTime.now(clock);}
         else {
             if(reason==null||reason.isBlank()||reason.length()>10000)bad("cb.reasonRequired");
             s.status="DRAFT";s.submittedAt=null;s.rejectionReason=reason;queue(s,"REJECTED","reject:"+s.id+":"+s.version,actor);

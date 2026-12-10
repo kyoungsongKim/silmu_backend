@@ -68,7 +68,7 @@ public class MasterService {
         var cards=db.query(Card.class,"from CBCard where cardUserId=:user order by id","user",id);
         var card=cards.isEmpty()?null:cards.getFirst();
         return new MemberForm(u.id,u.name,u.email,u.businessUnitId,u.lang,"",u.status,db.get(Unit.class,u.businessUnitId).name,"","",
-            card==null?"":card.bankName,card==null?null:card.contractStart,card==null?null:card.contractEnd,card==null?null:card.remainingPoints,card==null?null:card.cardLimit,u.additionalEmails);
+            card==null?"":card.bankName,card==null?null:card.contractStart,card==null?null:card.contractEnd,card==null?null:card.remainingPoints,card==null?null:card.cardLimit,u.additionalEmails,card==null?null:card.version);
     }
     public record PinInfo(String pin,boolean locked) {}
     public PinInfo memberPin(long id,long actor,String ip) {
@@ -119,22 +119,23 @@ public class MasterService {
         var cards=db.query(Card.class,"from CBCard where cardUserId=:user order by id","user",userId);
         var card=cards.isEmpty()?null:cards.getFirst();
         saveCard(new CardForm(card==null?null:card.id,userId,form.cardNo(),form.bankName()==null?(card==null?"":card.bankName):form.bankName(),form.accountNo(),
-                form.contractStart(),form.contractEnd(),card==null?form.status():card.status,form.remainingPoints(),form.cardLimit()),actor,ip);
+                form.contractStart(),form.contractEnd(),card==null?form.status():card.status,form.remainingPoints(),form.cardLimit(),form.cardVersion()),actor,ip);
         return userId;
     }
     public CardForm cardForm(long userId,Long id) {
         db.get(Member.class,userId);
         if(id==null)return new CardForm(null,userId,"","","",null,null,"ACTIVE");
         var c=db.get(Card.class,id);if(!c.cardUserId.equals(userId))throw new ResponseStatusException(HttpStatus.NOT_FOUND);
-        return new CardForm(c.id,userId,"",c.bankName,"",c.contractStart,c.contractEnd,c.status,c.remainingPoints,c.cardLimit);
+        return new CardForm(c.id,userId,"",c.bankName,"",c.contractStart,c.contractEnd,c.status,c.remainingPoints,c.cardLimit,c.version);
     }
     public long saveCard(CardForm form,long actor,String ip) {
         crypto.validateKeys();
         db.get(Member.class,form.userId());
         var c=form.id()==null?new Card():db.lock(Card.class,form.id());
+        if(c.id!=null&&form.version()!=null&&!Objects.equals(c.version,form.version()))PointService.changed();
         if(c.id!=null&&!c.cardUserId.equals(form.userId()))bad("cb.invalid");
         if(form.contractStart()!=null&&form.contractEnd()!=null&&form.contractEnd().isBefore(form.contractStart()))bad("cb.invalid");
-        if(form.remainingPoints()!=null&&(form.remainingPoints()<0||form.remainingPoints()>999999999999999L)
+        if(form.remainingPoints()!=null&&(form.remainingPoints()< -999999999999999L||form.remainingPoints()>999999999999999L)
             ||form.cardLimit()!=null&&(form.cardLimit()<0||form.cardLimit()>999999999999999L))bad("cb.invalid");
         c.cardUserId=form.userId();c.bankName=form.bankName();c.contractStart=form.contractStart();c.contractEnd=form.contractEnd();c.status=form.status();
         c.remainingPoints=form.remainingPoints();c.cardLimit=form.cardLimit();

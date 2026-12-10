@@ -15,8 +15,10 @@ import org.springframework.web.server.ResponseStatusException;
 public class CardStatementService {
     private final SettlementRepository db;private final StatementService statements;private final PrivateFiles files;
     private final AuditService audit;private final Clock clock;
-    public CardStatementService(SettlementRepository db,StatementService statements,PrivateFiles files,AuditService audit,Clock clock) {
+    private final PointService points;
+    public CardStatementService(SettlementRepository db,StatementService statements,PrivateFiles files,AuditService audit,Clock clock,PointService points) {
         this.db=db;this.statements=statements;this.files=files;this.audit=audit;this.clock=clock;
+        this.points=points;
     }
     private Statement own(CardSession user,long id,boolean lock) {
         var s=lock?db.lock(Statement.class,id):db.get(Statement.class,id);
@@ -94,13 +96,7 @@ public class CardStatementService {
         if(!"SUBMITTED".equals(s.status))bad("cb.state");
         var amount=form.amount();
         if(amount==null||amount.signum()<0||amount.scale()>0||amount.precision()>15)bad("cb.pointsUsageInvalid");
-        if(amount.signum()>0){
-            Long points=statements.detail(s.id).remainingPoints();
-            if(points==null)bad("cb.pointsBalanceUnknown");
-            var limit=java.math.BigDecimal.valueOf(Math.max(0,points)).min(s.totalAmount.max(java.math.BigDecimal.ZERO));
-            if(amount.compareTo(limit)>0)bad("cb.pointsUsageInvalid");
-        }
-        var before=s.pointsUsageAmount;s.pointsUsageAmount=amount;
+        var before=s.pointsUsageAmount;points.request(s,amount,form.cards());
         audit.event("CARD_USER",user.userId(),"POINTS_USAGE","settlement:"+s.id+":"+before+"->"+amount.toPlainString(),ip);
     }
     public void attach(CardSession user,long lineId,String name,byte[] content,String ip) {

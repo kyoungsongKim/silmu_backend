@@ -1063,7 +1063,73 @@ class PortalIntegrationTest {
         assertThat(statements.detail(id).statement().status()).isEqualTo("SUBMITTED");
         assertThat(db.get(SettlementEntities.Line.class,ids.get(1)).content).isEqualTo("Submitted without separate draft save");
     }
-    @Test void pointsUsageIsRecordedAfterSubmissionWithinBalanceAndBillWithoutDebitingCards()throws Exception{
+    private static final java.util.concurrent.atomic.AtomicLong POINT_CARD=new java.util.concurrent.atomic.AtomicLong(8100000000000001L);
+    record PointFixture(long id,long user,List<SettlementEntities.Card> cards,String cardAuth) {}
+    PointFixture pointFixture(String name,String month,Long...balances)throws Exception {
+        String number=Long.toString(POINT_CARD.getAndIncrement());long user=create(name,"points-"+UUID.randomUUID()+"@example.invalid",number);db.get(SettlementEntities.Member.class,user).pinChangeRequired=false;
+        var cards=new ArrayList<SettlementEntities.Card>();var first=db.query(SettlementEntities.Card.class,"from CBCard where cardUserId=:user","user",user).getFirst();first.remainingPoints=balances[0];cards.add(first);
+        for(int i=1;i<balances.length;i++){String next=Long.toString(POINT_CARD.getAndIncrement());long id=master.saveCard(new SettlementForms.CardForm(null,user,next,"Test Bank",next.substring(8),null,null,"ACTIVE",balances[i],100000L),actor,"127.0.0.1");cards.add(db.get(SettlementEntities.Card.class,id));}
+        long mapping=master.mapping(new SettlementForms.MappingForm(null,"Points "+UUID.randomUUID(),1,"date","merchant","amount","","account","approval","uuuu-MM-dd"),actor,"127.0.0.1");
+        var csv=new StringBuilder("date,merchant,amount,account,approval\n");for(var card:cards)csv.append(month).append("-15,Points expense,2000,").append(card.accountNo).append(",").append(UUID.randomUUID()).append("\n");
+        var preview=mvc.perform(multipart("/api/portal/uploads/preview").file(new MockMultipartFile("file","points.csv","text/csv",csv.toString().getBytes(StandardCharsets.UTF_8))).param("mappingId",""+mapping).param("month",month).header("Authorization",authorization)).andExpect(status().isOk()).andReturn();
+        postJson("/api/portal/uploads/confirm",Map.of("ticket",json.readTree(preview.getResponse().getContentAsString()).path("ticket").asText()),authorization);postJson("/api/portal/statements/issue",Map.of("month",month),authorization);
+        var statement=db.query(SettlementEntities.Statement.class,"from CBSettlement where cardUserId=:user and yearMonth=:month","user",user,"month",month).getFirst();statement.status="SUBMITTED";statement.submittedAt=java.time.LocalDateTime.now();db.flush();
+        return new PointFixture(statement.id,user,cards,cardHeader(loginCard(crypto.decryptText(statement.tokenEnc),"1234")));
+    }
+    void pointRequest(PointFixture fixture,long total,List<?> cards)throws Exception {
+        var form=new LinkedHashMap<String,Object>();form.put("version",statements.detail(fixture.id()).statement().version());form.put("amount",total);if(cards!=null)form.put("cards",cards);postJson("/api/card/points-usage",form,fixture.cardAuth());
+    }
+    void pointApprove(PointFixture fixture)throws Exception {postJson("/api/portal/statements/"+fixture.id()+"/review",Map.of("version",statements.detail(fixture.id()).statement().version(),"approve",true),authorization);db.flush();}
+    @Test void approvalDeductsRequestedPointsOnceAllowsNegativeBalancesAndTracksMonthlyHistory()throws Exception {
+        var fixture=pointFixture("Monthly points","2026-01",1000L);pointRequest(fixture,1500,null);assertThat(fixture.cards().getFirst().remainingPoints).isEqualTo(1000L);
+        long version=statements.detail(fixture.id()).statement().version();pointApprove(fixture);assertThat(fixture.cards().getFirst().remainingPoints).isEqualTo(-500L);
+        mvc.perform(post("/api/portal/statements/"+fixture.id()+"/review").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("version",version,"approve",true)))).andExpect(status().isConflict());
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM card_point_movement WHERE settlement_id=?",Integer.class,fixture.id())).isEqualTo(1);
+        mvc.perform(get("/api/portal/points/history").param("year","2026").param("month","1").param("user",""+fixture.user()).header("Authorization",authorization)).andExpect(status().isOk()).andExpect(jsonPath("$.used").value("1500")).andExpect(jsonPath("$.net").value("1500")).andExpect(jsonPath("$.summaries[0].balance").value("-500")).andExpect(jsonPath("$.movements[0].before").value("1000")).andExpect(jsonPath("$.movements[0].after").value("-500"));
+        mvc.perform(get("/api/portal/points/history").param("year","2026").param("month","2").header("Authorization",authorization)).andExpect(status().isOk()).andExpect(jsonPath("$.used").value("0"));
+        assertThat(statements.detail(fixture.id()).statement().pointsDebitedAmount()).isEqualTo("1500");
+    }
+    @Test void multipleCardsKeepIndependentRequestsAndBalances()throws Exception {
+        var f=pointFixture("Multi points","2026-02",100L,200L);pointRequest(f,1200,List.of(Map.of("cardId",f.cards().get(0).id,"amount",500),Map.of("cardId",f.cards().get(1).id,"amount",700)));pointApprove(f);
+        assertThat(f.cards().get(0).remainingPoints).isEqualTo(-400L);assertThat(f.cards().get(1).remainingPoints).isEqualTo(-500L);assertThat(statements.detail(f.id()).pointCards()).extracting(silmu.portal.cbcard.settlement.PointModels.CardPoints::requested).containsExactly("500","700");
+        mvc.perform(get("/api/portal/points/history").param("year","2026").param("card",""+f.cards().get(1).id).header("Authorization",authorization)).andExpect(status().isOk()).andExpect(jsonPath("$.used").value("700")).andExpect(jsonPath("$.summaryCount").value(1));
+    }
+    @Test void reissueRestoresApprovedPointsAndReapprovalOnlyDeductsNewRequest()throws Exception {
+        var f=pointFixture("Restore points","2026-03",1000L);pointRequest(f,1500,null);pointApprove(f);
+        statements.reissue(f.id(),statements.detail(f.id()).statement().version(),"New point request",java.time.LocalDateTime.now(java.time.ZoneId.of("Asia/Seoul")).plusDays(3),Map.of(),actor,"127.0.0.1");
+        assertThat(f.cards().getFirst().remainingPoints).isEqualTo(1000L);assertThat(statements.detail(f.id()).statement().pointsUsageAmount()).isNull();assertThat(statements.detail(f.id()).statement().pointsDebitedAmount()).isEqualTo("0");
+        var s=db.get(SettlementEntities.Statement.class,f.id());s.status="SUBMITTED";s.submittedAt=java.time.LocalDateTime.now();db.flush();pointRequest(f,200,null);pointApprove(f);assertThat(f.cards().getFirst().remainingPoints).isEqualTo(800L);
+        mvc.perform(get("/api/portal/points/history").param("year","2026").param("user",""+f.user()).header("Authorization",authorization)).andExpect(status().isOk()).andExpect(jsonPath("$.used").value("1700")).andExpect(jsonPath("$.restored").value("1500")).andExpect(jsonPath("$.net").value("200")).andExpect(jsonPath("$.movementCount").value(3));
+    }
+    @Test void legacyMultipleCardRequestsRequireExplicitAllocationBeforeApproval()throws Exception {
+        var f=pointFixture("Legacy points","2026-04",1000L,1000L);var s=db.get(SettlementEntities.Statement.class,f.id());s.pointsUsageAmount=new java.math.BigDecimal("1200");db.flush();
+        mvc.perform(get("/api/portal/statements/"+f.id()+"/points-preview").header("Authorization",authorization)).andExpect(status().isOk()).andExpect(jsonPath("$.needsAllocation").value(true));
+        mvc.perform(post("/api/portal/statements/"+f.id()+"/review").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("version",s.version,"approve",true)))).andExpect(status().isBadRequest());
+        postJson("/api/portal/statements/"+f.id()+"/review",Map.of("version",s.version,"approve",true,"pointCards",List.of(Map.of("cardId",f.cards().get(0).id,"amount",500),Map.of("cardId",f.cards().get(1).id,"amount",700))),authorization);db.flush();assertThat(f.cards().get(0).remainingPoints).isEqualTo(500L);assertThat(f.cards().get(1).remainingPoints).isEqualTo(300L);
+    }
+    @Test void pointsRejectForeignCardsWrongTotalsAndUnregisteredBalancesWithoutPartialDebits()throws Exception {
+        var f=pointFixture("Validate points","2026-05",100L,null);var other=pointFixture("Other points","2026-05",1000L);
+        for(var allocations:List.of(List.of(Map.of("cardId",other.cards().getFirst().id,"amount",500)),List.of(Map.of("cardId",f.cards().getFirst().id,"amount",499)),List.of(Map.of("cardId",f.cards().getFirst().id,"amount",250),Map.of("cardId",f.cards().getFirst().id,"amount",250)))) {
+            mvc.perform(post("/api/card/points-usage").header("Authorization",f.cardAuth()).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("version",statements.detail(f.id()).statement().version(),"amount",500,"cards",allocations)))).andExpect(status().isBadRequest());
+        }
+        pointRequest(f,500,List.of(Map.of("cardId",f.cards().get(0).id,"amount",200),Map.of("cardId",f.cards().get(1).id,"amount",300)));
+        mvc.perform(post("/api/portal/statements/"+f.id()+"/review").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("version",statements.detail(f.id()).statement().version(),"approve",true)))).andExpect(status().isBadRequest());
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM card_point_movement WHERE settlement_id=?",Integer.class,f.id())).isZero();
+    }
+    @Test void pointsPreviewAndBasicInformationRejectStaleCardVersions()throws Exception {
+        var f=pointFixture("Stale points","2026-06",1000L);var old=master.memberForm(f.user());pointRequest(f,500,null);
+        long before=f.cards().getFirst().version;f.cards().getFirst().remainingPoints=900L;db.flush();
+        mvc.perform(post("/api/portal/statements/"+f.id()+"/review").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("version",statements.detail(f.id()).statement().version(),"approve",true,"cardVersions",Map.of(""+f.cards().getFirst().id,before))))).andExpect(status().isConflict());
+        mvc.perform(put("/api/portal/users/"+f.user()).header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(old))).andExpect(status().isConflict());
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM card_point_movement WHERE settlement_id=?",Integer.class,f.id())).isZero();
+    }
+    @Test void pointHistoryAndApprovalFollowCurrentPermissionsAndZeroRequestsDoNotDebit()throws Exception {
+        var f=pointFixture("Zero points","2026-07",0L);pointRequest(f,0,null);pointApprove(f);assertThat(f.cards().getFirst().remainingPoints).isZero();assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM card_point_movement WHERE settlement_id=?",Integer.class,f.id())).isZero();
+        mvc.perform(get("/api/portal/points/history")).andExpect(status().isUnauthorized());mvc.perform(get("/api/portal/statements/"+f.id()+"/points-preview")).andExpect(status().isUnauthorized());
+        jdbc.update("UPDATE admin_user SET role_group_id=(SELECT id FROM role_group WHERE code='VIEWER') WHERE id=?",actor);em.clear();
+        mvc.perform(post("/api/portal/statements/"+f.id()+"/review").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("version",statements.detail(f.id()).statement().version(),"approve",true)))).andExpect(status().isForbidden());
+    }
+    @Test void pointsUsageIsRequestedAfterSubmissionWithinBillAndCanExceedBalanceBeforeApproval()throws Exception{
         long user=create("Points applicant","points-applicant@example.invalid","4000000000009801");
         db.get(SettlementEntities.Member.class,user).pinChangeRequired=false;db.flush();
         long mapping=master.mapping(new SettlementForms.MappingForm(null,"Points CSV",1,"date","merchant","amount","","account","approval","uuuu-MM-dd"),actor,"127.0.0.1");
@@ -1088,11 +1154,11 @@ class PortalIntegrationTest {
         mvc.perform(get("/api/portal/statements").header("Authorization",authorization)).andExpect(status().isOk()).andExpect(jsonPath("$[?(@.id=="+id+")].pointsUsageAmount").value(org.hamcrest.Matchers.hasItem(600)));
         mvc.perform(post("/api/card/points-usage").header("Authorization",card).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("version",version,"amount",100)))).andExpect(status().isConflict());
         registered.remainingPoints=400L;db.flush();
-        mvc.perform(post("/api/card/points-usage").header("Authorization",card).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("version",statements.detail(id).statement().version(),"amount",401)))).andExpect(status().isBadRequest());
+        mvc.perform(post("/api/card/points-usage").header("Authorization",card).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("version",statements.detail(id).statement().version(),"amount",401)))).andExpect(status().isOk());
         postJson("/api/card/points-usage",Map.of("version",statements.detail(id).statement().version(),"amount",400),card);
         assertThat(registered.remainingPoints).isEqualTo(400L);
         registered.remainingPoints=null;db.flush();
-        mvc.perform(post("/api/card/points-usage").header("Authorization",card).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("version",statements.detail(id).statement().version(),"amount",1)))).andExpect(status().isBadRequest());
+        mvc.perform(post("/api/card/points-usage").header("Authorization",card).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("version",statements.detail(id).statement().version(),"amount",1)))).andExpect(status().isOk());
         postJson("/api/card/points-usage",Map.of("version",statements.detail(id).statement().version(),"amount",0),card);
         assertThat(statements.detail(id).statement().pointsUsageAmount()).isEqualByComparingTo("0");
         postJson("/api/portal/statements/"+id+"/review",Map.of("version",statements.detail(id).statement().version(),"approve",true),authorization);

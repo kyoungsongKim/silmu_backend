@@ -30,10 +30,21 @@ public final class SettlementEntities {
         @JdbcTypeCode(SqlTypes.CHAR) public String accountNoHash; @JdbcTypeCode(SqlTypes.CHAR) public String accountNoLast4;
         public LocalDate contractStart; public LocalDate contractEnd; public String status;
         public Long remainingPoints; public Long cardLimit;
+        @Version public Long version;
     }
     @Entity(name="CBMapping") @Table(name="tx_mapping") public static class Mapping extends Row {
         public String name; public int headerRow; @JdbcTypeCode(SqlTypes.LONGVARCHAR) @Column(columnDefinition="json") public String columnMap;
         public boolean active;
+    }
+    @Entity(name="CBPointRequest") @Table(name="settlement_point_request") public static class PointRequest extends Row {
+        public Long settlementId;public Long cardId;@Column(precision=15,scale=0) public BigDecimal amount;
+    }
+    @Entity(name="CBPointMovement") @Table(name="card_point_movement") public static class PointMovement extends Row {
+        public Long settlementId;public Long cardId;public Long userId;
+        @Column(name="`year_month`") @JdbcTypeCode(SqlTypes.CHAR) public String yearMonth;
+        public String name;public String unitName;@JdbcTypeCode(SqlTypes.CHAR) public String cardLast4;public String bank;
+        public String kind;public Long amount;public Long balanceBefore;public Long balanceAfter;public Long statementVersion;
+        public Long actorId;public LocalDateTime recordedAt;
     }
     @Entity(name="CBUpload") @Table(name="tx_upload") public static class Upload extends Row {
         @Column(name="`year_month`") @JdbcTypeCode(SqlTypes.CHAR) public String yearMonth;

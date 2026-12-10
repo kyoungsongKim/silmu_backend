@@ -16,12 +16,12 @@ public final class SettlementViews {
     }
     public record MappingView(long id,String name,int headerRow,String columnMap,String format) {}
     public record StatementView(long id,long userId,String name,String unit,String month,BigDecimal total,String status,
-        LocalDateTime due,LocalDateTime submitted,boolean late,boolean waived,String rejection,Long version,BigDecimal smsFeeCas,int reissueCount,LocalDateTime reissuedAt,String reissueReason,LocalDateTime issuedAt,BigDecimal pointsUsageAmount) {}
+        LocalDateTime due,LocalDateTime submitted,boolean late,boolean waived,String rejection,Long version,BigDecimal smsFeeCas,int reissueCount,LocalDateTime reissuedAt,String reissueReason,LocalDateTime issuedAt,BigDecimal pointsUsageAmount,String pointsDebitedAmount) {}
     public record PendingTransaction(long id,LocalDate date,String merchant,BigDecimal amount) {}
     public record AttachmentView(long id,String name) {}
     public record LineView(long id,String merchant,LocalDate date,BigDecimal amount,Long categoryId,
         String project,String content,String internalPeople,String externalPeople,List<AttachmentView> attachments) {}
-    public record Detail(StatementView statement,List<LineView> lines,Long remainingPoints) {}
+    public record Detail(StatementView statement,List<LineView> lines,Long remainingPoints,List<PointModels.CardPoints> pointCards) {}
     public record ParsedRow(LocalDate date,String merchant,BigDecimal amount,String approval,String cardHash,String accountHash,Long cardId,String dedup,String accountLast4,String memberName) {
         public boolean deposit(){return amount.signum()<0;}
         public BigDecimal displayAmount(){return amount.abs();}

@@ -13,6 +13,7 @@ import org.springframework.web.multipart.MultipartFile;
 import silmu.portal.permission.*;
 import silmu.portal.cbcard.settlement.*;
 import silmu.portal.cbcard.settlement.SettlementForms.*;
+import silmu.portal.cbcard.settlement.PointModels.Allocation;
 import silmu.portal.cbcard.settlement.risk.*;
 import silmu.portal.excel.SettlementExportService;
 import silmu.portal.mail.SettlementMailService;
@@ -42,7 +43,7 @@ public class PortalAdminController {
     }
     public record Count(int count){}
     public record Issue(@NotBlank String month){}
-    public record Review(@NotNull Long version,boolean approve,String reason){}
+    public record Review(@NotNull Long version,boolean approve,String reason,@Size(max=1000)List<@NotNull @Valid Allocation> pointCards,Map<@Positive Long,@NotNull @PositiveOrZero Long> cardVersions){}
     public record Version(@NotNull Long version){}
     public record Reason(@NotBlank String reason){}
     public record Selection(@NotEmpty @Size(max=1000) List<@Min(1) Long> ids,Long templateId){}
@@ -51,7 +52,7 @@ public class PortalAdminController {
     private String ip(HttpServletRequest r){return r.getRemoteAddr();}
     public static ResponseEntity<byte[]> file(byte[] data,String name,String type){return ResponseEntity.ok().cacheControl(CacheControl.noStore()).header(HttpHeaders.CONTENT_DISPOSITION,ContentDisposition.attachment().filename(name,java.nio.charset.StandardCharsets.UTF_8).build().toString()).contentType(MediaType.parseMediaType(type)).body(data);}
     public static ResponseEntity<byte[]> workbook(byte[] data,String name){return file(data,name,"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");}
-    private MemberForm identified(MemberForm f,Long id){return new MemberForm(id,f.name(),f.email(),f.businessUnitId(),f.lang(),f.pin(),f.status(),f.unitName(),f.cardNo(),f.accountNo(),f.bankName(),f.contractStart(),f.contractEnd(),f.remainingPoints(),f.cardLimit(),f.additionalEmails());}
+    private MemberForm identified(MemberForm f,Long id){return new MemberForm(id,f.name(),f.email(),f.businessUnitId(),f.lang(),f.pin(),f.status(),f.unitName(),f.cardNo(),f.accountNo(),f.bankName(),f.contractStart(),f.contractEnd(),f.remainingPoints(),f.cardLimit(),f.additionalEmails(),f.cardVersion());}
     @GetMapping("/bootstrap") public Bootstrap bootstrap(Authentication a){var access=actors.access(a);return new Bootstrap(access.admin().name(),access.grants(),access.pages().stream().map(p->new PageItem(p.getId(),p.getCode(),p.getParentId(),p.label("ko"),p.label("en"),p.isMenuVisible(),p.getType())).toList());}
     @GetMapping("/users") public List<SettlementViews.MemberView> users(Authentication a,@RequestParam(required=false)String search,@RequestParam(required=false)Long unit,@RequestParam(required=false)String status){require(a,"CB-SET-01",PermissionAction.VIEW);return master.members(search,unit,status);}
     @GetMapping("/units") public List<SettlementViews.UnitView> units(Authentication a){var access=actors.access(a);if(List.of("CB-SET-01","CB-SET-06","CB-SET-07","CB-SET-09","CB-CON-01").stream().noneMatch(p->access.allows(p,PermissionAction.VIEW)))throw new org.springframework.web.server.ResponseStatusException(HttpStatus.FORBIDDEN);return master.units();}
@@ -59,7 +60,7 @@ public class PortalAdminController {
     @PostMapping("/users") public Id create(Authentication a,@Valid @RequestBody MemberForm f,HttpServletRequest r){long actor=require(a,"CB-SET-02",PermissionAction.CREATE);return new Id(master.saveRegistration(identified(f,null),actor,ip(r)));}
     @PutMapping("/users/{id}") public Id update(Authentication a,@PathVariable long id,@Valid @RequestBody MemberForm f,HttpServletRequest r){long actor=require(a,"CB-SET-02",PermissionAction.EDIT);return new Id(master.saveRegistration(identified(f,id),actor,ip(r)));}
     @GetMapping("/users/{user}/cards/form") public CardForm card(Authentication a,@PathVariable long user,@RequestParam(required=false)Long id){require(a,"CB-SET-02",PermissionAction.VIEW);return master.cardForm(user,id);}
-    @PostMapping("/users/{user}/cards") public Id cardSave(Authentication a,@PathVariable long user,@Valid @RequestBody CardForm f,HttpServletRequest r){long actor=require(a,"CB-SET-02",f.id()==null?PermissionAction.CREATE:PermissionAction.EDIT);return new Id(master.saveCard(new CardForm(f.id(),user,f.cardNo(),f.bankName(),f.accountNo(),f.contractStart(),f.contractEnd(),f.status(),f.remainingPoints(),f.cardLimit()),actor,ip(r)));}
+    @PostMapping("/users/{user}/cards") public Id cardSave(Authentication a,@PathVariable long user,@Valid @RequestBody CardForm f,HttpServletRequest r){long actor=require(a,"CB-SET-02",f.id()==null?PermissionAction.CREATE:PermissionAction.EDIT);return new Id(master.saveCard(new CardForm(f.id(),user,f.cardNo(),f.bankName(),f.accountNo(),f.contractStart(),f.contractEnd(),f.status(),f.remainingPoints(),f.cardLimit(),f.version()),actor,ip(r)));}
     @PostMapping("/users/import") public Count importUsers(Authentication a,@RequestParam MultipartFile file,HttpServletRequest r)throws IOException{long actor=require(a,"CB-SET-01",PermissionAction.CREATE);return new Count(members.importFile(file.getOriginalFilename(),file.getBytes(),actor,ip(r)));}
     @GetMapping("/users/import-template") public ResponseEntity<byte[]> userTemplate(Authentication a){require(a,"CB-SET-01",PermissionAction.DOWNLOAD);return workbook(members.sample(),"user-import.xlsx");}
     @GetMapping("/users/export") public ResponseEntity<byte[]> userExport(Authentication a,HttpServletRequest r){long actor=require(a,"CB-SET-01",PermissionAction.DOWNLOAD);return workbook(members.export(actor,ip(r)),"users.xlsx");}
@@ -76,7 +77,7 @@ public class PortalAdminController {
     @PostMapping("/statements/issue") public Count issue(Authentication a,@Valid @RequestBody Issue f,HttpServletRequest r){long actor=require(a,"CB-SET-04",PermissionAction.CREATE);return new Count(statements.issue(f.month(),actor,ip(r)));}
     @PostMapping("/statements/{id}/send") public void send(Authentication a,@PathVariable long id,HttpServletRequest r){long actor=require(a,"CB-SET-04",PermissionAction.SEND);statements.send(id,actor,ip(r));mail.deliver();}
     @PostMapping("/statements/send") public void sendBatch(Authentication a,@Valid @RequestBody Selection f,HttpServletRequest r){long actor=require(a,"CB-SET-04",PermissionAction.SEND);statements.sendBatch(f.ids(),actor,ip(r));mail.deliver();}
-    @PostMapping("/statements/{id}/review") public void review(Authentication a,@PathVariable long id,@Valid @RequestBody Review f,HttpServletRequest r){long actor=require(a,"CB-SET-05",PermissionAction.EDIT);statements.review(id,f.version(),f.approve(),f.reason(),actor,ip(r));}
+    @PostMapping("/statements/{id}/review") public void review(Authentication a,@PathVariable long id,@Valid @RequestBody Review f,HttpServletRequest r){long actor=require(a,"CB-SET-05",PermissionAction.EDIT);statements.review(id,f.version(),f.approve(),f.reason(),actor,ip(r),f.pointCards(),f.cardVersions());}
     @PostMapping("/statements/{id}/waive") public void waive(Authentication a,@PathVariable long id,@Valid @RequestBody Reason f,HttpServletRequest r){long actor=require(a,"CB-SET-04",PermissionAction.EDIT);statements.waive(id,f.reason(),actor,ip(r));}
     @PostMapping("/statements/export") public ResponseEntity<byte[]> export(Authentication a,@Valid @RequestBody Selection f,HttpServletRequest r){long actor=require(a,"CB-SET-04",PermissionAction.DOWNLOAD);return workbook(exports.download(f.ids(),f.templateId(),actor,ip(r)),"settlements.xlsx");}
     @GetMapping("/attachments/{id}") public ResponseEntity<byte[]> attachment(Authentication a,@PathVariable long id,HttpServletRequest r){long actor=require(a,"CB-SET-05",PermissionAction.DOWNLOAD);var f=attachments.adminFile(id,actor,ip(r));return file(f.content(),f.name(),"application/octet-stream");}
