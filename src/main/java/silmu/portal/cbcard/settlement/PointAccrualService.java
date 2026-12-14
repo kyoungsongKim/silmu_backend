@@ -26,6 +26,7 @@ public class PointAccrualService {
             var card=cards.get(entry.getKey());if(!card.cardUserId.equals(s.cardUserId))MasterService.bad("pp.invalid");
             var rows=db.query(PointAccrual.class,"from CBPointAccrual where settlementId=:id and cardId=:card","id",s.id,"card",card.id);
             var row=rows.isEmpty()?new PointAccrual():rows.getFirst();
+            if("CANCELLED".equals(row.state))continue;
             if(row.id==null){row.settlementId=s.id;row.cardId=card.id;row.granted=0L;}
             row.policyId=policy.id;row.percent=policy.percent;row.usageMonth=s.yearMonth;row.accrualMonth=YearMonth.parse(s.yearMonth).plusMonths(1).toString();
             row.eligibleAmount=entry.getValue();row.points=entry.getValue().max(BigDecimal.ZERO).multiply(BigDecimal.valueOf(policy.percent)).divide(BigDecimal.valueOf(100),0,RoundingMode.DOWN).longValueExact();
@@ -41,6 +42,7 @@ public class PointAccrualService {
     }
     public void reverse(Statement s,long actor,String ip){
         for(var row:db.query(PointAccrual.class,"from CBPointAccrual where settlementId=:id order by cardId","id",s.id)){
+            if("CANCELLED".equals(row.state))continue;
             if(row.granted!=0)ledger.post(s,db.lock(Card.class,row.cardId),row.granted,"ACCRUAL_REVERSE",actor,ip,YearMonth.now(clock).toString(),row.eligibleAmount,row.percent);
             row.granted=0L;row.state="REVERSED";row.updatedAt=LocalDateTime.now(clock);
         }

@@ -20,6 +20,7 @@ public class SettlementRepository {
     public <T> T save(T value) { em.persist(value); return value; }
     public void remove(Object value) { em.remove(value); }
     public void flush() { em.flush(); }
+    public void refresh(Object entity) { em.refresh(entity,LockModeType.PESSIMISTIC_WRITE); }
     public void increment(Object entity) { em.lock(entity,LockModeType.PESSIMISTIC_FORCE_INCREMENT); }
     public <T> List<T> query(Class<T> type, String jpql, Object... params) {
         var query=em.createQuery(jpql,type);

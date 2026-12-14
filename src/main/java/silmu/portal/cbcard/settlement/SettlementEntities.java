@@ -47,6 +47,7 @@ public final class SettlementEntities {
         public Long actorId;public LocalDateTime recordedAt;
         @JdbcTypeCode(SqlTypes.CHAR) public String sourceMonth;
         @Column(precision=15,scale=0) public BigDecimal eligibleAmount;public Integer ratePercent;
+        public String note;public Long reversesId;public boolean cancelled;
     }
     @Entity(name="CBPointRate") @Table(name="point_accrual_rate") public static class PointRate extends Row {
         public Long userId;@JdbcTypeCode(SqlTypes.CHAR) public String effectiveMonth;public Integer percent;

@@ -21,12 +21,18 @@ public class PointLedgerService {
         if(!card.cardUserId.equals(s.cardUserId))bad("pp.invalid");long after=balanceAfter(card,debit);continuity(card);
         append(s,card,debit,kind,actor,ip,month,card.remainingPoints,after,eligible,rate);card.remainingPoints=after;
     }
-    private void append(Statement s,Card card,long debit,String kind,Long actor,String ip,String month,long before,long after,BigDecimal eligible,Integer rate) {
+    public PointMovement manual(Statement s,Card card,long debit,String kind,long actor,String ip,String note,Long reverses) {
+        long after=balanceAfter(card,debit);continuity(card);
+        var row=append(s,card,debit,kind,actor,ip,YearMonth.now(clock).toString(),card.remainingPoints,after,null,null);
+        row.note=note==null?null:note.strip();row.reversesId=reverses;card.remainingPoints=after;return row;
+    }
+    private PointMovement append(Statement s,Card card,long debit,String kind,Long actor,String ip,String month,long before,long after,BigDecimal eligible,Integer rate) {
         var user=db.get(Member.class,card.cardUserId);var row=new PointMovement();row.settlementId=s==null?null:s.id;row.cardId=card.id;row.userId=user.id;row.yearMonth=month;
         row.name=user.name;row.unitName=db.get(Unit.class,user.businessUnitId).name;row.cardLast4=card.cardNoLast4;row.bank=card.bankName;row.kind=kind;row.amount=debit;
         row.balanceBefore=before;row.balanceAfter=after;row.statementVersion=s==null?null:s.version;row.actorId=actor;row.recordedAt=LocalDateTime.now(clock);
         row.sourceMonth=s==null?null:s.yearMonth;row.eligibleAmount=eligible;row.ratePercent=rate;
         db.save(row);audit.event(actor==null?"SYSTEM":"ADMIN",actor,"POINTS_"+kind,(s==null?"card:"+card.id:"settlement:"+s.id+":card:"+card.id)+":"+debit,ip);
+        return row;
     }
     public void register(Card card,Long actor) {
         var row=new PointOpening();row.cardId=card.id;row.registeredPoints=card.remainingPoints;row.openingBalance=card.remainingPoints;row.source="INITIAL";row.openedAt=LocalDateTime.now(clock);row.actorId=actor;db.save(row);

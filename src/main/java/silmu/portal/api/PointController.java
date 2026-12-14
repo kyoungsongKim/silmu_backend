@@ -11,8 +11,12 @@ import jakarta.servlet.http.HttpServletRequest;
 
 @RestController @RequestMapping("/api/portal")
 public class PointController {
-    private final PortalActorService actors;private final PointService points;private final PointHistoryService history;private final PointRateService rates;
-    public PointController(PortalActorService actors,PointService points,PointHistoryService history,PointRateService rates){this.actors=actors;this.points=points;this.history=history;this.rates=rates;}
+    private final PortalActorService actors;private final PointService points;private final PointHistoryService history;private final PointRateService rates;private final PointAdminService admin;
+    public PointController(PortalActorService actors,PointService points,PointHistoryService history,PointRateService rates,PointAdminService admin){this.actors=actors;this.points=points;this.history=history;this.rates=rates;this.admin=admin;}
+    @GetMapping("/points/cards/{id}") public ResponseEntity<PointAdminModels.Account> account(Authentication auth,@PathVariable long id){actors.require(auth,"CB-SET-01",PermissionAction.VIEW);return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(admin.account(id));}
+    @PostMapping("/points/cards/{id}/credit") public ResponseEntity<Void> credit(Authentication auth,@PathVariable long id,@Valid @RequestBody PointAdminModels.Credit input,HttpServletRequest request){admin.credit(id,input,actors.require(auth,"CB-SET-01",PermissionAction.EDIT),request.getRemoteAddr());return ResponseEntity.noContent().build();}
+    @PostMapping("/points/movements/{id}/cancel") public ResponseEntity<Void> cancelCredit(Authentication auth,@PathVariable long id,@Valid @RequestBody PointAdminModels.Cancel input,HttpServletRequest request){admin.cancelCredit(id,input.note(),actors.require(auth,"CB-SET-01",PermissionAction.EDIT),request.getRemoteAddr());return ResponseEntity.noContent().build();}
+    @PostMapping("/points/accruals/{id}/cancel") public ResponseEntity<Void> cancelAccrual(Authentication auth,@PathVariable long id,@Valid @RequestBody PointAdminModels.Cancel input,HttpServletRequest request){admin.cancelAccrual(id,input.note(),actors.require(auth,"CB-SET-01",PermissionAction.EDIT),request.getRemoteAddr());return ResponseEntity.noContent().build();}
     @GetMapping("/users/{id}/points-rate") public ResponseEntity<PointRateModels.Setting> rate(Authentication auth,@PathVariable long id){
         actors.require(auth,"CB-SET-01",PermissionAction.VIEW);return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(rates.setting(id));
     }

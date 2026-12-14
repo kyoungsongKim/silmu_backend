@@ -1065,6 +1065,34 @@ class PortalIntegrationTest {
     }
     private static final java.util.concurrent.atomic.AtomicLong POINT_CARD=new java.util.concurrent.atomic.AtomicLong(8100000000000001L);
     java.time.Clock pointClock(String instant){return java.time.Clock.fixed(java.time.Instant.parse(instant),java.time.ZoneId.of("Asia/Seoul"));}
+    @Test void adminCanCreditAndCancelOnceWithoutDeletingHistoryEvenAfterPointsAreSpent()throws Exception{
+        var f=pointFixture("Manual award","2026-10",1000L);var card=f.cards().getFirst();long version=card.version;
+        var input=Map.of("amount",200,"version",version,"note","Special award");String url="/api/portal/points/cards/"+card.id+"/credit";
+        mvc.perform(post(url).header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(input))).andExpect(status().isNoContent());assertThat(card.remainingPoints).isEqualTo(1200L);
+        mvc.perform(post(url).header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(input))).andExpect(status().isConflict());assertThat(card.remainingPoints).isEqualTo(1200L);
+        pointRequest(f,1500,null);pointApprove(f);assertThat(card.remainingPoints).isEqualTo(-300L);
+        var original=db.query(SettlementEntities.PointMovement.class,"from CBPointMovement where cardId=:id and kind='MANUAL_CREDIT'","id",card.id).getFirst();
+        mvc.perform(post("/api/portal/points/movements/"+original.id+"/cancel").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content("{\"note\":\"Award cancelled\"}")).andExpect(status().isNoContent());assertThat(card.remainingPoints).isEqualTo(-500L);assertThat(original.cancelled).isTrue();
+        mvc.perform(post("/api/portal/points/movements/"+original.id+"/cancel").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content("{}")).andExpect(status().isConflict());assertThat(card.remainingPoints).isEqualTo(-500L);
+        assertThat(db.get(SettlementEntities.PointOpening.class,card.id).registeredPoints).isEqualTo(1000L);
+        mvc.perform(get("/api/portal/points/history").param("year","2026").param("card",""+card.id).header("Authorization",authorization)).andExpect(status().isOk()).andExpect(jsonPath("$.earned").value("200")).andExpect(jsonPath("$.earnedReversed").value("200")).andExpect(jsonPath("$.used").value("1500")).andExpect(jsonPath("$.movements[0].kind").value("CREDIT_CANCEL")).andExpect(jsonPath("$.movements[0].reversesId").value(original.id)).andExpect(jsonPath("$.movements[0].note").value("Award cancelled"));
+    }
+    @Test void cancelledMonthlyAccrualCannotAutomaticallyReappearAfterRetryOrReissue()throws Exception{
+        var clock=pointClock("2026-12-14T00:00:00Z");var f=pointFixture("Cancel automatic credit","2026-11",1000L);rateService(clock).save(f.user(),new PointRateModels.Input(2,null),actor,"test");var s=db.get(SettlementEntities.Statement.class,f.id());s.status="APPROVED";db.flush();accrualService(clock).reconcile(s,actor,"test");db.flush();
+        var row=db.query(SettlementEntities.PointAccrual.class,"from CBPointAccrual where settlementId=:id","id",s.id).getFirst();assertThat(f.cards().getFirst().remainingPoints).isEqualTo(1040L);
+        String url="/api/portal/points/accruals/"+row.id+"/cancel";mvc.perform(post(url).header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content("{\"note\":\"Admin cancellation\"}")).andExpect(status().isNoContent());assertThat(f.cards().getFirst().remainingPoints).isEqualTo(1000L);assertThat(row.state).isEqualTo("CANCELLED");assertThat(row.granted).isZero();
+        mvc.perform(post(url).header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content("{}")).andExpect(status().isConflict());
+        accrualService(clock).reconcile(s,actor,"test");assertThat(f.cards().getFirst().remainingPoints).isEqualTo(1000L);
+        statements.reissue(s.id,s.version,"Corrected after manual cancellation",java.time.LocalDateTime.now(context.getBean(java.time.Clock.class)).plusDays(2),Map.of(),actor,"test");s.status="SUBMITTED";db.flush();pointApprove(f);accrualService(clock).reconcile(s,actor,"test");db.flush();
+        assertThat(row.state).isEqualTo("CANCELLED");assertThat(f.cards().getFirst().remainingPoints).isEqualTo(1000L);assertThat(context.getBean(PointAccrualRepository.class).due("2026-11")).doesNotContain(s.id);
+    }
+    @Test void manualCreditRequiresRegisteredBalanceValidAmountAndAdminEditPermission()throws Exception{
+        var f=pointFixture("Credit permissions","2026-10",(Long)null);var card=f.cards().getFirst();String url="/api/portal/points/cards/"+card.id+"/credit";
+        for(var amount:List.of("0","-1","1.5","100"))mvc.perform(post(url).header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content("{\"amount\":"+amount+",\"version\":"+card.version+"}")).andExpect(status().isBadRequest());
+        mvc.perform(post(url).contentType(MediaType.APPLICATION_JSON).content("{\"amount\":100,\"version\":0}")).andExpect(status().isUnauthorized());
+        jdbc.update("UPDATE admin_user SET role_group_id=(SELECT id FROM role_group WHERE code='VIEWER') WHERE id=?",actor);em.clear();mvc.perform(post(url).header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content("{\"amount\":100,\"version\":0}")).andExpect(status().isForbidden());
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM card_point_movement WHERE card_id=?",Integer.class,card.id)).isZero();
+    }
     @Test void decemberUsageWaitsUntilJanuaryAndReissueRestoresBothUsageAndAccrual()throws Exception{
         var december=pointClock("2026-12-14T00:00:00Z");var rates=rateService(december);var f=pointFixture("January award","2026-12",1000L);
         rates.save(f.user(),new PointRateModels.Input(1,null),actor,"test");rates.save(f.user(),new PointRateModels.Input(2,null),actor,"test");
