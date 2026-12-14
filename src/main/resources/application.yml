@@ -66,6 +66,8 @@ silmu:
   cors:
     allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:8084,http://127.0.0.1:8084}
 portal:
+  points-accrual:
+    enabled: ${POINTS_ACCRUAL_ENABLED:true}
   base-url: ${PORTAL_BASE_URL:http://localhost:8084}
   files: ${PORTAL_FILES:uploads}
   scheduler:

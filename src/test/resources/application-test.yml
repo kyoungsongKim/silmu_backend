@@ -9,6 +9,8 @@ silmu:
 CARD_ENCRYPTION_KEY: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
 CARD_SEARCH_HASH_KEY: YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODk=
 portal:
+  points-accrual:
+    enabled: false
   scheduler:
     enabled: false
   mail:

@@ -3,6 +3,7 @@ package silmu.portal.cbcard.settlement;
 import static silmu.portal.cbcard.settlement.SettlementEntities.*;
 import static silmu.portal.cbcard.settlement.PointModels.*;
 import static silmu.portal.cbcard.settlement.MasterService.bad;
+import static silmu.portal.cbcard.settlement.PointLedgerService.balanceAfter;
 import java.math.BigDecimal;
 import java.time.*;
 import java.util.*;
@@ -14,8 +15,8 @@ import silmu.portal.common.AuditService;
 
 @Service @Transactional
 public class PointService {
-    private final SettlementRepository db;private final AuditService audit;private final Clock clock;
-    public PointService(SettlementRepository db,AuditService audit,Clock clock){this.db=db;this.audit=audit;this.clock=clock;}
+    private final SettlementRepository db;private final PointLedgerService ledger;
+    public PointService(SettlementRepository db,PointLedgerService ledger){this.db=db;this.ledger=ledger;}
     private Map<Long,BigDecimal> spending(Statement s) {
         var result=new TreeMap<Long,BigDecimal>();
         for(var line:db.query(Line.class,"from CBLine where settlementId=:id order by id","id",s.id)) {
@@ -58,7 +59,7 @@ public class PointService {
         return new Approval(s.id,s.version,db.get(Member.class,s.cardUserId).name,s.yearMonth,total==null?null:total.toPlainString(),total!=null&&total.signum()>0&&cards.stream().allMatch(c->c.requested()==null),cards);
     }
     private Map<Long,Long> posted(long statement) {
-        var result=new TreeMap<Long,Long>();for(var row:db.query(PointMovement.class,"from CBPointMovement where settlementId=:id order by id","id",statement))result.merge(row.cardId,row.amount,Math::addExact);return result;
+        var result=new TreeMap<Long,Long>();for(var row:db.query(PointMovement.class,"from CBPointMovement where settlementId=:id and kind in ('DEBIT','RESTORE') order by id","id",statement))result.merge(row.cardId,row.amount,Math::addExact);return result;
     }
     public String net(long statement){return posted(statement).values().stream().map(BigDecimal::valueOf).reduce(BigDecimal.ZERO,BigDecimal::add).toPlainString();}
     public void approve(Statement s,List<Allocation> input,Map<Long,Long> versions,long actor,String ip) {
@@ -82,16 +83,7 @@ public class PointService {
     }
     public void clear(Statement s){requestRows(s.id).forEach(db::remove);s.pointsUsageAmount=null;}
     private void post(Statement s,Card card,long debit,String kind,long actor,String ip) {
-        if(!card.cardUserId.equals(s.cardUserId))bad("pp.invalid");long after=balanceAfter(card,debit);
-        var user=db.get(Member.class,s.cardUserId);var row=new PointMovement();row.settlementId=s.id;row.cardId=card.id;row.userId=user.id;row.yearMonth=s.yearMonth;
-        row.name=user.name;row.unitName=db.get(Unit.class,user.businessUnitId).name;row.cardLast4=card.cardNoLast4;row.bank=card.bankName;row.kind=kind;row.amount=debit;
-        row.balanceBefore=card.remainingPoints;row.balanceAfter=after;row.statementVersion=s.version;row.actorId=actor;row.recordedAt=LocalDateTime.now(clock);
-        card.remainingPoints=after;db.save(row);audit.record(actor,"POINTS_"+kind,"settlement:"+s.id+":card:"+card.id+":"+debit,ip);
-    }
-    private static long balanceAfter(Card card,long debit) {
-        if(card.remainingPoints==null)bad("cb.pointsBalanceUnknown");long after;
-        try{after=Math.subtractExact(card.remainingPoints,debit);}catch(ArithmeticException ex){bad("pp.range");return 0;}
-        if(after< -999999999999999L||after>999999999999999L)bad("pp.range");return after;
+        ledger.post(s,card,debit,kind,actor,ip,s.yearMonth,null,null);
     }
     static void changed(){throw new ResponseStatusException(HttpStatus.CONFLICT,"pp.changed");}
 }

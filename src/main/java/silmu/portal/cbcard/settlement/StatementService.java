@@ -21,10 +21,12 @@ public class StatementService {
     private final SettlementMailService mail;private final AuditService audit;private final Clock clock;
     private final StatementHistoryService histories;
     private final PointService points;
-    public StatementService(SettlementRepository db,SettingRepository settings,SecretCrypto crypto,SettlementMailService mail,AuditService audit,Clock clock,StatementHistoryService histories,PointService points) {
+    private final PointAccrualService accrual;
+    public StatementService(SettlementRepository db,SettingRepository settings,SecretCrypto crypto,SettlementMailService mail,AuditService audit,Clock clock,StatementHistoryService histories,PointService points,PointAccrualService accrual) {
         this.db=db;this.settings=settings;this.crypto=crypto;this.mail=mail;this.audit=audit;this.clock=clock;
         this.histories=histories;
         this.points=points;
+        this.accrual=accrual;
     }
     public int issue(String month,Long actor,String ip) {
         YearMonth period;try{period=YearMonth.parse(month);}catch(Exception ex){bad("cb.invalid");return 0;}
@@ -116,7 +118,7 @@ public class StatementService {
         statement.totalAmount=total.add(statement.smsFeeCas);
         if(statement.totalAmount.precision()>15)bad("cb.invalidReissue");
         if(statement.submittedAt==null&&!"APPROVED".equals(statement.status))markLate(statement,LocalDateTime.now(clock));
-        points.restore(statement,actor,ip);points.clear(statement);
+        accrual.reverse(statement,actor,ip);points.restore(statement,actor,ip);points.clear(statement);
         statement.status="DRAFT";statement.submittedAt=null;
         statement.approvedAt=null;statement.approvedBy=null;statement.rejectionReason=null;
         statement.reissueCount++;statement.reissuedAt=LocalDateTime.now(clock);statement.reissueReason=reason.trim();statement.dueAt=due;
@@ -130,7 +132,7 @@ public class StatementService {
     public void review(long id,long version,boolean approve,String reason,long actor,String ip,List<PointModels.Allocation> allocations,Map<Long,Long> cardVersions) {
         var s=db.lock(Statement.class,id);version(s,version);
         if(!"SUBMITTED".equals(s.status))bad("cb.state");
-        if(approve){points.approve(s,allocations,cardVersions,actor,ip);s.status="APPROVED";s.approvedBy=actor;s.approvedAt=LocalDateTime.now(clock);}
+        if(approve){points.approve(s,allocations,cardVersions,actor,ip);s.status="APPROVED";s.approvedBy=actor;s.approvedAt=LocalDateTime.now(clock);db.flush();accrual.reconcile(s,actor,ip);}
         else {
             if(reason==null||reason.isBlank()||reason.length()>10000)bad("cb.reasonRequired");
             s.status="DRAFT";s.submittedAt=null;s.rejectionReason=reason;queue(s,"REJECTED","reject:"+s.id+":"+s.version,actor);

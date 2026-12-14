@@ -45,6 +45,21 @@ public final class SettlementEntities {
         public String name;public String unitName;@JdbcTypeCode(SqlTypes.CHAR) public String cardLast4;public String bank;
         public String kind;public Long amount;public Long balanceBefore;public Long balanceAfter;public Long statementVersion;
         public Long actorId;public LocalDateTime recordedAt;
+        @JdbcTypeCode(SqlTypes.CHAR) public String sourceMonth;
+        @Column(precision=15,scale=0) public BigDecimal eligibleAmount;public Integer ratePercent;
+    }
+    @Entity(name="CBPointRate") @Table(name="point_accrual_rate") public static class PointRate extends Row {
+        public Long userId;@JdbcTypeCode(SqlTypes.CHAR) public String effectiveMonth;public Integer percent;
+        @Version public Long version;public Long updatedBy;public LocalDateTime updatedAt;
+    }
+    @Entity(name="CBPointOpening") @Table(name="card_point_opening") public static class PointOpening {
+        @Id public Long cardId;public Long registeredPoints;public Long openingBalance;public String source;public LocalDateTime openedAt;public Long actorId;
+    }
+    @Entity(name="CBPointAccrual") @Table(name="point_accrual") public static class PointAccrual extends Row {
+        public Long settlementId;public Long cardId;public Long policyId;
+        @JdbcTypeCode(SqlTypes.CHAR) public String usageMonth;@JdbcTypeCode(SqlTypes.CHAR) public String accrualMonth;
+        public Integer percent;@Column(precision=15,scale=0) public BigDecimal eligibleAmount;
+        public Long points;public Long granted;public String state;public Long sourceVersion;public LocalDateTime updatedAt;public LocalDateTime creditedAt;
     }
     @Entity(name="CBUpload") @Table(name="tx_upload") public static class Upload extends Row {
         @Column(name="`year_month`") @JdbcTypeCode(SqlTypes.CHAR) public String yearMonth;

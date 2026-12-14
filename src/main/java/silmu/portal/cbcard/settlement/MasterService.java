@@ -21,8 +21,10 @@ public class MasterService {
     private final silmu.portal.permission.PermissionService permissions;
     private final silmu.portal.cbcard.settlement.risk.RiskService risks;
     private final java.time.Clock clock;
-    public MasterService(SettlementRepository db,SecretCrypto crypto,PasswordEncoder passwords,AuditService audit,ObjectMapper json,silmu.portal.permission.PermissionService permissions,silmu.portal.cbcard.settlement.risk.RiskService risks,java.time.Clock clock) {
+    private final PointLedgerService pointLedger;
+    public MasterService(SettlementRepository db,SecretCrypto crypto,PasswordEncoder passwords,AuditService audit,ObjectMapper json,silmu.portal.permission.PermissionService permissions,silmu.portal.cbcard.settlement.risk.RiskService risks,java.time.Clock clock,PointLedgerService pointLedger) {
         this.db=db;this.crypto=crypto;this.passwords=passwords;this.audit=audit;this.json=json;this.permissions=permissions;this.risks=risks;this.clock=clock;
+        this.pointLedger=pointLedger;
     }
     public List<UnitView> units() { return db.query(Unit.class,"from CBUnit order by name").stream().map(u->new UnitView(u.id,u.name,u.code)).toList(); }
     public void addUnit(String name,String code,long actor,String ip) {
@@ -138,7 +140,7 @@ public class MasterService {
         if(form.remainingPoints()!=null&&(form.remainingPoints()< -999999999999999L||form.remainingPoints()>999999999999999L)
             ||form.cardLimit()!=null&&(form.cardLimit()<0||form.cardLimit()>999999999999999L))bad("cb.invalid");
         c.cardUserId=form.userId();c.bankName=form.bankName();c.contractStart=form.contractStart();c.contractEnd=form.contractEnd();c.status=form.status();
-        c.remainingPoints=form.remainingPoints();c.cardLimit=form.cardLimit();
+        c.cardLimit=form.cardLimit();
         if(c.id==null||form.cardNo()!=null&&!form.cardNo().isBlank()) {
             String number=digits(form.cardNo());if(number.length()!=16)bad("cb.invalidCard");
             c.cardNo=number;c.cardNoHash=crypto.searchHash(number);c.cardNoLast4=number.substring(number.length()-4);
@@ -147,7 +149,8 @@ public class MasterService {
             String number=digits(form.accountNo());if(number.length()<4||number.length()>30)bad("cb.invalidCard");
             c.accountNo=number;c.accountNoHash=crypto.searchHash(number);c.accountNoLast4=number.substring(number.length()-4);
         }
-        if(c.id==null)db.save(c);audit.record(actor,"SAVE","card:"+c.id,ip);return c.id;
+        if(c.id==null){c.remainingPoints=form.remainingPoints();db.save(c);pointLedger.register(c,actor);}else pointLedger.adjust(c,form.remainingPoints(),actor,ip);
+        audit.record(actor,"SAVE","card:"+c.id,ip);return c.id;
     }
     public static String digits(String value) {
         if(value==null||!value.matches("[0-9 -]+"))bad("cb.invalidCard");return value.replaceAll("[ -]","");

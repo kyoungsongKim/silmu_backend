@@ -1064,10 +1064,59 @@ class PortalIntegrationTest {
         assertThat(db.get(SettlementEntities.Line.class,ids.get(1)).content).isEqualTo("Submitted without separate draft save");
     }
     private static final java.util.concurrent.atomic.AtomicLong POINT_CARD=new java.util.concurrent.atomic.AtomicLong(8100000000000001L);
+    java.time.Clock pointClock(String instant){return java.time.Clock.fixed(java.time.Instant.parse(instant),java.time.ZoneId.of("Asia/Seoul"));}
+    @Test void decemberUsageWaitsUntilJanuaryAndReissueRestoresBothUsageAndAccrual()throws Exception{
+        var december=pointClock("2026-12-14T00:00:00Z");var rates=rateService(december);var f=pointFixture("January award","2026-12",1000L);
+        rates.save(f.user(),new PointRateModels.Input(1,null),actor,"test");rates.save(f.user(),new PointRateModels.Input(2,null),actor,"test");
+        pointRequest(f,500,null);pointApprove(f);var s=db.get(SettlementEntities.Statement.class,f.id());accrualService(december).reconcile(s,actor,"test");assertThat(f.cards().getFirst().remainingPoints).isEqualTo(500L);
+        var january=accrualService(pointClock("2027-01-01T00:00:00Z"));january.reconcile(s,actor,"test");assertThat(f.cards().getFirst().remainingPoints).isEqualTo(540L);
+        statements.reissue(f.id(),s.version,"Revise approved spending",java.time.LocalDateTime.now(context.getBean(java.time.Clock.class)).plusDays(3),Map.of(),actor,"test");assertThat(f.cards().getFirst().remainingPoints).isEqualTo(1000L);assertThat(statements.detail(s.id).statement().pointsDebitedAmount()).isEqualTo("0");
+        var policy=db.query(SettlementEntities.PointRate.class,"from CBPointRate where userId=:id and effectiveMonth='2026-12'","id",f.user()).getFirst();assertThatThrownBy(()->rates.save(f.user(),new PointRateModels.Input(1,policy.version),actor,"test")).isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+    }
+    PointRateService rateService(java.time.Clock clock){return new PointRateService(db,clock,context.getBean(silmu.portal.common.AuditService.class));}
+    PointAccrualService accrualService(java.time.Clock clock){return new PointAccrualService(db,context.getBean(PointLedgerService.class),clock);}
+    @Test void novemberSpendingFirstAccruesInDecemberAtPersonalRatesOnceAndFloorsPerCard()throws Exception{
+        var clock=pointClock("2026-12-01T00:00:00Z");var rates=rateService(clock);var accrual=accrualService(clock);
+        var one=pointFixture("One percent","2026-11",1000L);var two=pointFixture("Two percent","2026-11",1000L,1000L);
+        assertThat(rates.setting(one.user()).effectiveMonth()).isEqualTo("2026-11");rates.save(one.user(),new PointRateModels.Input(1,null),actor,"test");rates.save(two.user(),new PointRateModels.Input(2,null),actor,"test");
+        var line=db.query(SettlementEntities.Line.class,"from CBLine where settlementId=:id order by id","id",one.id()).getFirst();line.adjustedAmount=new java.math.BigDecimal("1999");
+        for(var f:List.of(one,two)){var s=db.get(SettlementEntities.Statement.class,f.id());s.status="APPROVED";s.smsFeeCas=new java.math.BigDecimal("100");db.flush();accrual.reconcile(s,actor,"test");accrual.reconcile(s,actor,"test");}
+        assertThat(one.cards().getFirst().remainingPoints).isEqualTo(1019L);assertThat(two.cards()).extracting(c->c.remainingPoints).containsExactly(1040L,1040L);
+        db.flush();var due=context.getBean(PointAccrualRepository.class).due("2026-11");assertThat(due).doesNotContain(one.id(),two.id());
+        mvc.perform(get("/api/portal/points/history").param("year","2026").param("month","12").param("user",""+one.user()).header("Authorization",authorization)).andExpect(status().isOk()).andExpect(jsonPath("$.earned").value("19")).andExpect(jsonPath("$.used").value("0")).andExpect(jsonPath("$.net").value("0")).andExpect(jsonPath("$.accruals[0].usageMonth").value("2026-11")).andExpect(jsonPath("$.accruals[0].percent").value(1));
+    }
+    @Test void accrualWaitsForNextMonthAndUnknownBalanceThenReversesAndRecalculates()throws Exception{
+        var clock=pointClock("2026-12-01T00:00:00Z");var accrual=accrualService(clock);var f=pointFixture("Pending credit","2026-11",(Long)null);
+        rateService(clock).save(f.user(),new PointRateModels.Input(2,null),actor,"test");var s=db.get(SettlementEntities.Statement.class,f.id());s.status="APPROVED";db.flush();
+        accrualService(pointClock("2026-11-30T00:00:00Z")).reconcile(s,actor,"test");assertThat(db.query(SettlementEntities.PointAccrual.class,"from CBPointAccrual where settlementId=:id","id",s.id)).isEmpty();
+        accrual.reconcile(s,actor,"test");db.flush();assertThat(context.getBean(PointAccrualRepository.class).due("2026-11")).doesNotContain(s.id);
+        var row=db.query(SettlementEntities.PointAccrual.class,"from CBPointAccrual where settlementId=:id","id",s.id).getFirst();assertThat(row.state).isEqualTo("PENDING");assertThat(row.granted).isZero();
+        var card=f.cards().getFirst();context.getBean(PointLedgerService.class).adjust(card,500L,actor,"test");db.flush();assertThat(context.getBean(PointAccrualRepository.class).due("2026-11")).contains(s.id);
+        accrual.reconcile(s,actor,"test");assertThat(card.remainingPoints).isEqualTo(540L);assertThat(row.state).isEqualTo("POSTED");
+        accrual.reverse(s,actor,"test");assertThat(card.remainingPoints).isEqualTo(500L);assertThat(row.state).isEqualTo("REVERSED");
+        db.query(SettlementEntities.Line.class,"from CBLine where settlementId=:id","id",s.id).getFirst().adjustedAmount=new java.math.BigDecimal("101");s.status="DRAFT";db.flush();s.status="APPROVED";db.flush();accrual.reconcile(s,actor,"test");assertThat(card.remainingPoints).isEqualTo(502L);assertThat(row.granted).isEqualTo(2L);
+    }
+    @Test void firstRegistrationIsPreservedAcrossManualIncreasesDecreasesAndNegativeBalances()throws Exception{
+        long user=create("Opening ledger","opening@example.invalid",Long.toString(POINT_CARD.getAndIncrement()));var card=db.query(SettlementEntities.Card.class,"from CBCard where cardUserId=:id","id",user).getFirst();
+        var ledger=context.getBean(PointLedgerService.class);assertThat(card.remainingPoints).isEqualTo(1000L);master.saveCard(new SettlementForms.CardForm(card.id,user,"",card.bankName,"",card.contractStart,card.contractEnd,card.status,1200L,card.cardLimit,card.version),actor,"test");ledger.adjust(card,-100L,actor,"test");ledger.adjust(card,null,actor,"test");db.flush();
+        var opening=db.get(SettlementEntities.PointOpening.class,card.id);assertThat(opening.registeredPoints).isEqualTo(1000L);assertThat(opening.openingBalance).isEqualTo(1000L);assertThat(card.remainingPoints).isEqualTo(-100L);
+        var moves=db.query(SettlementEntities.PointMovement.class,"from CBPointMovement where cardId=:id order by id","id",card.id);assertThat(moves).extracting(m->m.kind).containsExactly("ADJUST","ADJUST");assertThat(moves).extracting(m->m.amount).containsExactly(-200L,1300L);assertThat(moves.getFirst().balanceBefore).isEqualTo(1000L);assertThat(moves.getLast().balanceAfter).isEqualTo(-100L);
+        mvc.perform(get("/api/portal/points/history").param("year","2026").param("card",""+card.id).header("Authorization",authorization)).andExpect(status().isOk()).andExpect(jsonPath("$.openings[0].registered").value("1000")).andExpect(jsonPath("$.openings[0].balance").value("-100")).andExpect(jsonPath("$.used").value("0"));
+        opening.source="HISTORY_START";opening.registeredPoints=null;db.flush();mvc.perform(get("/api/portal/points/history").param("year","2025").param("card",""+card.id).header("Authorization",authorization)).andExpect(status().isOk()).andExpect(jsonPath("$.openings[0].registered").isEmpty()).andExpect(jsonPath("$.openings[0].source").value("HISTORY_START"));
+    }
+    @Test void rateApiValidatesPermissionsVersionsAndPreservesPriorUsageRates()throws Exception{
+        long user=create("Rate permissions","rate@example.invalid",Long.toString(POINT_CARD.getAndIncrement()));var rates=rateService(pointClock("2026-12-14T00:00:00Z"));
+        mvc.perform(get("/api/portal/users/"+user+"/points-rate")).andExpect(status().isUnauthorized());
+        mvc.perform(put("/api/portal/users/"+user+"/points-rate").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content("{\"percent\":3}")).andExpect(status().isBadRequest());
+        rates.save(user,new PointRateModels.Input(1,null),actor,"test");rates.save(user,new PointRateModels.Input(2,null),actor,"test");db.flush();var setting=rates.setting(user);assertThat(setting.history()).extracting(PointRateModels.Rate::effectiveMonth).containsExactly("2026-12","2026-11");
+        assertThatThrownBy(()->rates.save(user,new PointRateModels.Input(1,999L),actor,"test")).isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        jdbc.update("UPDATE admin_user SET role_group_id=(SELECT id FROM role_group WHERE code='VIEWER') WHERE id=?",actor);em.clear();mvc.perform(put("/api/portal/users/"+user+"/points-rate").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content("{\"percent\":1}")).andExpect(status().isForbidden());
+    }
     record PointFixture(long id,long user,List<SettlementEntities.Card> cards,String cardAuth) {}
     PointFixture pointFixture(String name,String month,Long...balances)throws Exception {
         String number=Long.toString(POINT_CARD.getAndIncrement());long user=create(name,"points-"+UUID.randomUUID()+"@example.invalid",number);db.get(SettlementEntities.Member.class,user).pinChangeRequired=false;
         var cards=new ArrayList<SettlementEntities.Card>();var first=db.query(SettlementEntities.Card.class,"from CBCard where cardUserId=:user","user",user).getFirst();first.remainingPoints=balances[0];cards.add(first);
+        var opening=db.get(SettlementEntities.PointOpening.class,first.id);opening.registeredPoints=balances[0];opening.openingBalance=balances[0];
         for(int i=1;i<balances.length;i++){String next=Long.toString(POINT_CARD.getAndIncrement());long id=master.saveCard(new SettlementForms.CardForm(null,user,next,"Test Bank",next.substring(8),null,null,"ACTIVE",balances[i],100000L),actor,"127.0.0.1");cards.add(db.get(SettlementEntities.Card.class,id));}
         long mapping=master.mapping(new SettlementForms.MappingForm(null,"Points "+UUID.randomUUID(),1,"date","merchant","amount","","account","approval","uuuu-MM-dd"),actor,"127.0.0.1");
         var csv=new StringBuilder("date,merchant,amount,account,approval\n");for(var card:cards)csv.append(month).append("-15,Points expense,2000,").append(card.accountNo).append(",").append(UUID.randomUUID()).append("\n");
