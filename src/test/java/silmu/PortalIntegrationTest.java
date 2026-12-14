@@ -1066,7 +1066,7 @@ class PortalIntegrationTest {
     private static final java.util.concurrent.atomic.AtomicLong POINT_CARD=new java.util.concurrent.atomic.AtomicLong(8100000000000001L);
     java.time.Clock pointClock(String instant){return java.time.Clock.fixed(java.time.Instant.parse(instant),java.time.ZoneId.of("Asia/Seoul"));}
     @Test void adminCanCreditAndCancelOnceWithoutDeletingHistoryEvenAfterPointsAreSpent()throws Exception{
-        var f=pointFixture("Manual award","2026-10",1000L);var card=f.cards().getFirst();long version=card.version;
+        var current=java.time.YearMonth.now(context.getBean(java.time.Clock.class));var f=pointFixture("Manual award",current.toString(),1000L);var card=f.cards().getFirst();long version=card.version;
         var input=Map.of("amount",200,"version",version,"note","Special award");String url="/api/portal/points/cards/"+card.id+"/credit";
         mvc.perform(post(url).header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(input))).andExpect(status().isNoContent());assertThat(card.remainingPoints).isEqualTo(1200L);
         mvc.perform(post(url).header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(input))).andExpect(status().isConflict());assertThat(card.remainingPoints).isEqualTo(1200L);
@@ -1075,7 +1075,7 @@ class PortalIntegrationTest {
         mvc.perform(post("/api/portal/points/movements/"+original.id+"/cancel").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content("{\"note\":\"Award cancelled\"}")).andExpect(status().isNoContent());assertThat(card.remainingPoints).isEqualTo(-500L);assertThat(original.cancelled).isTrue();
         mvc.perform(post("/api/portal/points/movements/"+original.id+"/cancel").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content("{}")).andExpect(status().isConflict());assertThat(card.remainingPoints).isEqualTo(-500L);
         assertThat(db.get(SettlementEntities.PointOpening.class,card.id).registeredPoints).isEqualTo(1000L);
-        mvc.perform(get("/api/portal/points/history").param("year","2026").param("card",""+card.id).header("Authorization",authorization)).andExpect(status().isOk()).andExpect(jsonPath("$.earned").value("200")).andExpect(jsonPath("$.earnedReversed").value("200")).andExpect(jsonPath("$.used").value("1500")).andExpect(jsonPath("$.movements[0].kind").value("CREDIT_CANCEL")).andExpect(jsonPath("$.movements[0].reversesId").value(original.id)).andExpect(jsonPath("$.movements[0].note").value("Award cancelled"));
+        mvc.perform(get("/api/portal/points/history").param("year",""+current.getYear()).param("card",""+card.id).header("Authorization",authorization)).andExpect(status().isOk()).andExpect(jsonPath("$.earned").value("200")).andExpect(jsonPath("$.earnedReversed").value("200")).andExpect(jsonPath("$.used").value("1500")).andExpect(jsonPath("$.movements[0].kind").value("CREDIT_CANCEL")).andExpect(jsonPath("$.movements[0].reversesId").value(original.id)).andExpect(jsonPath("$.movements[0].note").value("Award cancelled"));
     }
     @Test void cancelledMonthlyAccrualCannotAutomaticallyReappearAfterRetryOrReissue()throws Exception{
         var clock=pointClock("2026-12-14T00:00:00Z");var f=pointFixture("Cancel automatic credit","2026-11",1000L);rateService(clock).save(f.user(),new PointRateModels.Input(2,null),actor,"test");var s=db.get(SettlementEntities.Statement.class,f.id());s.status="APPROVED";db.flush();accrualService(clock).reconcile(s,actor,"test");db.flush();
@@ -1096,13 +1096,13 @@ class PortalIntegrationTest {
     @Test void decemberUsageWaitsUntilJanuaryAndReissueRestoresBothUsageAndAccrual()throws Exception{
         var december=pointClock("2026-12-14T00:00:00Z");var rates=rateService(december);var f=pointFixture("January award","2026-12",1000L);
         rates.save(f.user(),new PointRateModels.Input(1,null),actor,"test");rates.save(f.user(),new PointRateModels.Input(2,null),actor,"test");
-        pointRequest(f,500,null);pointApprove(f);var s=db.get(SettlementEntities.Statement.class,f.id());accrualService(december).reconcile(s,actor,"test");assertThat(f.cards().getFirst().remainingPoints).isEqualTo(500L);
+        pointRequest(f,500,null);var s=db.get(SettlementEntities.Statement.class,f.id());context.getBean(PointService.class).approve(s,null,null,actor,"test");s.status="APPROVED";db.flush();accrualService(december).reconcile(s,actor,"test");assertThat(f.cards().getFirst().remainingPoints).isEqualTo(500L);
         var january=accrualService(pointClock("2027-01-01T00:00:00Z"));january.reconcile(s,actor,"test");assertThat(f.cards().getFirst().remainingPoints).isEqualTo(540L);
         statements.reissue(f.id(),s.version,"Revise approved spending",java.time.LocalDateTime.now(context.getBean(java.time.Clock.class)).plusDays(3),Map.of(),actor,"test");assertThat(f.cards().getFirst().remainingPoints).isEqualTo(1000L);assertThat(statements.detail(s.id).statement().pointsDebitedAmount()).isEqualTo("0");
         var policy=db.query(SettlementEntities.PointRate.class,"from CBPointRate where userId=:id and effectiveMonth='2026-12'","id",f.user()).getFirst();assertThatThrownBy(()->rates.save(f.user(),new PointRateModels.Input(1,policy.version),actor,"test")).isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
     }
     PointRateService rateService(java.time.Clock clock){return new PointRateService(db,clock,context.getBean(silmu.portal.common.AuditService.class));}
-    PointAccrualService accrualService(java.time.Clock clock){return new PointAccrualService(db,context.getBean(PointLedgerService.class),clock);}
+    PointAccrualService accrualService(java.time.Clock clock){return new PointAccrualService(db,new PointLedgerService(db,context.getBean(silmu.portal.common.AuditService.class),clock),clock);}
     @Test void novemberSpendingFirstAccruesInDecemberAtPersonalRatesOnceAndFloorsPerCard()throws Exception{
         var clock=pointClock("2026-12-01T00:00:00Z");var rates=rateService(clock);var accrual=accrualService(clock);
         var one=pointFixture("One percent","2026-11",1000L);var two=pointFixture("Two percent","2026-11",1000L,1000L);
