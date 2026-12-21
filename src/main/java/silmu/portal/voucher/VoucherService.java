@@ -27,6 +27,11 @@ public class VoucherService {
         return new Listing(repository.list(from,to,search,selected*20).stream().map(v->new Saved(v.id,v.voucherDate,v.direction,v.summary,v.total,v.version,repository.account(v.accountId).label(),v.endDate,v.sourceSettlementId)).toList(),count,selected,pages);
     }
     public List<PresetView> presets(){return repository.presets().stream().map(p->new PresetView(p.id,p.name)).toList();}
+    private String month(String month){try{var m=YearMonth.parse(month);if(m.getYear()<1900||m.getYear()>9999)bad("qv.invalid");return m.toString();}catch(Exception ex){bad("qv.invalid");return null;}}
+    private Saved saved(Voucher v){return new Saved(v.id,v.voucherDate,v.direction,v.summary,v.total,v.version,repository.account(v.accountId).label(),v.endDate,v.sourceSettlementId);}
+    public Groups groups(String selected,String search,int page){String month=month(selected);search=Objects.toString(search,"").strip();if(search.length()>255||page<0)bad("qv.invalid");long count=repository.groupCount(month,search);int pages=(int)Math.max(1,(count+19)/20),current=Math.min(page,pages-1);return new Groups(repository.groups(month,search,current*20).stream().map(r->{long account=((Number)r[0]).longValue();return new Group(account,r[1].toString(),repository.account(account).label(),((Number)r[2]).longValue(),(BigDecimal)r[3]);}).toList(),count,current,pages);}
+    public Listing groupItems(long account,String selected,int page){String month=month(selected);if(page<0)bad("qv.invalid");long count=repository.groupItemCount(account,month);int pages=(int)Math.max(1,(count+19)/20),current=Math.min(page,pages-1);return new Listing(repository.groupItems(account,month,current*20).stream().map(this::saved).toList(),count,current,pages);}
+    public byte[] downloadGroup(long account,String selected,long actor,String ip){return render(repository.groupItems(account,month(selected),null),actor,ip);}
     public Editor editor(Long id,Long presetId) {
         if(id!=null&&presetId!=null)bad("qv.invalid");
         if(id!=null){var v=repository.get(id,false);return new Editor(v.id,v.version,v.requestId,data(v));}
@@ -64,9 +69,13 @@ public class VoucherService {
     }
     public byte[] download(List<Long> ids,long actor,String ip) {
         if(ids==null||ids.isEmpty()||ids.size()>100)bad("qv.select");
+        return render(ids.stream().distinct().map(id->repository.get(id,false)).toList(),actor,ip);
+    }
+    private byte[] render(List<Voucher> vouchers,long actor,String ip){
+        if(vouchers.isEmpty())bad("qv.select");
         List<QuickVoucherWorkbook.UploadRow> rows=new ArrayList<>();String accountHash=null;
-        for(long id:ids.stream().distinct().toList()) {
-            var v=repository.get(id,false);var lines=readLines(v.linesJson);
+        for(var v:vouchers) {
+            var lines=readLines(v.linesJson);
             String selectedHash=repository.account(v.accountId).hash();
             if(accountHash!=null&&!Objects.equals(accountHash,selectedHash))bad("qv.sameAccount");
             accountHash=selectedHash;
@@ -83,7 +92,8 @@ public class VoucherService {
                 start=end;
             }
         }
-        audit.record(actor,"DOWNLOAD","quick_voucher:count:"+ids.size(),ip);return workbook.render(rows);
+        if(rows.size()>65524)bad("qv.exportTooLarge");
+        audit.record(actor,"DOWNLOAD","quick_voucher:count:"+vouchers.size(),ip);return workbook.render(rows);
     }
     private Data validate(Input f) {
         if(!Set.of("WITHDRAWAL","DEPOSIT").contains(Objects.toString(f.direction(),"")))bad("qv.invalid");

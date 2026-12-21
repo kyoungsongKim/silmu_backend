@@ -19,11 +19,11 @@ public class QuickVoucherWorkbook {
         catch(IOException ex){throw new IllegalStateException("Voucher workbook unavailable",ex);}
     }
     public byte[] render(List<UploadRow> rows) {
-        if(rows.isEmpty()||rows.size()>900)throw new IllegalArgumentException("Expected 1 to 900 voucher rows");
+        if(rows.isEmpty()||rows.size()>65524)throw new IllegalArgumentException("Expected 1 to 65524 voucher rows");
         try(var workbook=new HSSFWorkbook(new ByteArrayInputStream(blank()));var output=new ByteArrayOutputStream()) {
             var sheet=workbook.getSheetAt(0);
             for(int i=0;i<rows.size();i++) {
-                var row=sheet.getRow(12+i);var data=rows.get(i);
+                var row=sheet.getRow(12+i);if(row==null){row=sheet.createRow(12+i);row.setHeight(sheet.getRow(12).getHeight());for(int col=0;col<14;col++)row.createCell(col).setCellStyle(sheet.getRow(12).getCell(col).getCellStyle());}var data=rows.get(i);
                 Object[] values={data.date()==null?null:new BigDecimal(data.date().format(DateTimeFormatter.BASIC_ISO_DATE)),
                     data.summaryCode(),data.summary(),data.deposit(),data.withdrawal(),data.amount(),data.accountCode(),data.accountName(),
                     data.partnerCode(),data.partnerName(),data.lineSummaryCode(),data.lineSummary(),data.businessNumber(),data.siteCode()};

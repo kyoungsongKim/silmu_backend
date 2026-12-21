@@ -1064,6 +1064,29 @@ class PortalIntegrationTest {
         assertThat(db.get(SettlementEntities.Line.class,ids.get(1)).content).isEqualTo("Submitted without separate draft save");
     }
     private static final java.util.concurrent.atomic.AtomicLong POINT_CARD=new java.util.concurrent.atomic.AtomicLong(8100000000000001L);
+    @Test void voucherGroupsSeparateAccountsAndSettlementMonthsAndExportOnlyTheChosenGroup()throws Exception{
+        var f=pointFixture("Voucher grouping","2026-12",1000L,1000L);var service=context.getBean(silmu.portal.voucher.VoucherService.class);var repo=context.getBean(silmu.portal.voucher.VoucherRepository.class);
+        var first=f.cards().get(0);var second=f.cards().get(1);var ids=new ArrayList<Long>();
+        for(int i=0;i<4;i++){
+            String date=i==0?"2026-11-29":i==3?"2027-01-03":"2026-12-02";
+            var line=new silmu.portal.voucher.VoucherModels.LineInput("6000","Expense",java.math.BigDecimal.valueOf((i+1)*100),"","","","Memo "+i,"","",java.time.LocalDate.parse(date));
+            long id=service.save(null,new silmu.portal.voucher.VoucherModels.Input(null,UUID.randomUUID().toString(),null,"WITHDRAWAL",i==2?second.id:first.id,"","Voucher "+i,json.writeValueAsString(List.of(line))),actor,"test");ids.add(id);
+            if(i==0)repo.get(id,false).sourceSettlementId=f.id();
+        }repo.flush();
+        var groups=service.groups("2026-12","",0);assertThat(groups.count()).isEqualTo(2);var group=groups.rows().stream().filter(g->g.accountId()==first.id).findFirst().orElseThrow();assertThat(group.count()).isEqualTo(2);assertThat(group.total()).isEqualByComparingTo("300");
+        assertThat(service.groupItems(first.id,"2026-12",0).rows()).extracting(silmu.portal.voucher.VoucherModels.Saved::id).containsExactly(ids.get(0),ids.get(1));assertThat(service.groups("2027-01","",0).count()).isEqualTo(1);
+        mvc.perform(post("/api/portal/vouchers/export").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("ids",List.of(ids.get(0),ids.get(2)))))).andExpect(status().isBadRequest());
+        var bytes=mvc.perform(get("/api/portal/vouchers/groups/export").param("accountId",""+first.id).param("month","2026-12").header("Authorization",authorization)).andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray();
+        try(var book=new org.apache.poi.hssf.usermodel.HSSFWorkbook(new java.io.ByteArrayInputStream(bytes))){assertThat(book.getSheetAt(0).getRow(12).getCell(5).getNumericCellValue()).isEqualTo(100);assertThat(book.getSheetAt(0).getRow(13).getCell(5).getNumericCellValue()).isEqualTo(200);}
+        long alias=master.saveCard(new SettlementForms.CardForm(null,f.user(),Long.toString(POINT_CARD.getAndIncrement()),first.bankName,first.accountNo,null,null,"ACTIVE",1000L,100000L),actor,"test");repo.get(ids.get(1),false).accountId=alias;repo.flush();assertThat(service.groups("2026-12","",0).count()).isEqualTo(2);
+        var extra=new silmu.portal.voucher.VoucherModels.LineInput("6000","Expense",java.math.BigDecimal.ONE,"","","","Extra","","",java.time.LocalDate.of(2026,12,5));
+        for(int i=0;i<101;i++)service.save(null,new silmu.portal.voucher.VoucherModels.Input(null,UUID.randomUUID().toString(),null,"WITHDRAWAL",first.id,"","Extra",json.writeValueAsString(List.of(extra))),actor,"test");
+        assertThat(service.groupItems(first.id,"2026-12",0).count()).isEqualTo(103);assertThat(service.groupItems(first.id,"2026-12",0).rows()).hasSize(20);
+        try(var book=new org.apache.poi.hssf.usermodel.HSSFWorkbook(new java.io.ByteArrayInputStream(service.downloadGroup(first.id,"2026-12",actor,"test")))){assertThat(book.getSheetAt(0).getRow(114).getCell(5).getNumericCellValue()).isEqualTo(1);}
+        mvc.perform(get("/api/portal/vouchers/groups").param("month","2026-12").header("Authorization",authorization)).andExpect(status().isOk()).andExpect(jsonPath("$.count").value(2));
+        mvc.perform(get("/api/portal/vouchers/groups/items").param("accountId",""+first.id).param("month","invalid").header("Authorization",authorization)).andExpect(status().isBadRequest());
+        mvc.perform(get("/api/portal/vouchers/groups/export").param("accountId",""+first.id).param("month","2026-12")).andExpect(status().isUnauthorized());
+    }
     java.time.Clock pointClock(String instant){return java.time.Clock.fixed(java.time.Instant.parse(instant),java.time.ZoneId.of("Asia/Seoul"));}
     @Test void adminCanCreditAndCancelOnceWithoutDeletingHistoryEvenAfterPointsAreSpent()throws Exception{
         var current=java.time.YearMonth.now(context.getBean(java.time.Clock.class));var f=pointFixture("Manual award",current.toString(),1000L);var card=f.cards().getFirst();long version=card.version;

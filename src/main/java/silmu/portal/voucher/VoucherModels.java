@@ -21,4 +21,6 @@ public final class VoucherModels {
     public record Saved(long id,LocalDate date,String direction,String summary,BigDecimal total,long version,String account,LocalDate endDate,Long sourceStatement) {}
     public record PresetView(long id,String name) {}
     public record Listing(List<Saved> rows,long count,int page,int pages) {}
+    public record Group(long accountId,String month,String account,long count,BigDecimal total){}
+    public record Groups(List<Group> rows,long count,int page,int pages){}
 }
