@@ -27,6 +27,14 @@ public class VoucherService {
         return new Listing(repository.list(from,to,search,selected*20).stream().map(v->new Saved(v.id,v.voucherDate,v.direction,v.summary,v.total,v.version,repository.account(v.accountId).label(),v.endDate,v.sourceSettlementId)).toList(),count,selected,pages);
     }
     public List<PresetView> presets(){return repository.presets().stream().map(p->new PresetView(p.id,p.name)).toList();}
+    public Map<String,String> accountNames(){
+        var names=new LinkedHashMap<String,String>();
+        master.categories(false).stream().filter(c->c.account()!=null&&!c.account().isBlank())
+            .forEach(c->names.putIfAbsent(c.account().trim(),c.ko()));
+        names.putAll(Map.of("212","비품(물품장비)","254","등기운반비","811","복리후생비","821","보험료",
+            "824","보험료","825","교육훈련비","830","소모품","831","수수료"));
+        return names;
+    }
     private String month(String month){try{var m=YearMonth.parse(month);if(m.getYear()<1900||m.getYear()>9999)bad("qv.invalid");return m.toString();}catch(Exception ex){bad("qv.invalid");return null;}}
     private Saved saved(Voucher v){return new Saved(v.id,v.voucherDate,v.direction,v.summary,v.total,v.version,repository.account(v.accountId).label(),v.endDate,v.sourceSettlementId);}
     public Groups groups(String selected,String search,int page){String month=month(selected);search=Objects.toString(search,"").strip();if(search.length()>255||page<0)bad("qv.invalid");long count=repository.groupCount(month,search);int pages=(int)Math.max(1,(count+19)/20),current=Math.min(page,pages-1);return new Groups(repository.groups(month,search,current*20).stream().map(r->{long account=((Number)r[0]).longValue();return new Group(account,r[1].toString(),repository.account(account).label(),((Number)r[2]).longValue(),(BigDecimal)r[3]);}).toList(),count,current,pages);}

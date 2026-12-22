@@ -1007,6 +1007,8 @@ class PortalIntegrationTest {
             .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(2)).andExpect(jsonPath("$[0].requestedAt").isNotEmpty());
     }
     @Test void operationsDoNotGrantAnUnlinkedJwtAdminBusinessPermissions()throws Exception {
+        mvc.perform(get("/api/portal/vouchers/options").header("Authorization",authorization))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.accountNames.831").value("수수료"));
         jdbc.update("UPDATE admin_user SET status='SUSPENDED' WHERE id=?",actor);em.clear();
         mvc.perform(get("/api/portal/uploads/accounts").header("Authorization",authorization)).andExpect(status().isForbidden());
         mvc.perform(get("/api/portal/vouchers/options").header("Authorization",authorization)).andExpect(status().isForbidden());

@@ -40,7 +40,7 @@ public class PortalOperationsController {
     public record Selection(@NotEmpty @Size(max=1000)List<Long> ids){}
     public record ReissuePreview(SettlementViews.Detail detail,List<SettlementViews.PendingTransaction> pending,LocalDateTime earliestDue){}
     public record MailStatus(Map<Long,MailHistoryService.Summary> deliveries,StatementHistoryService.Schedule schedule,PublicLinkService.Status link,boolean enabled,boolean scheduled){}
-    public record VoucherOptions(List<SettlementViews.UploadAccount> accounts,List<PresetView> presets,String month){}
+    public record VoucherOptions(List<SettlementViews.UploadAccount> accounts,List<PresetView> presets,String month,Map<String,String> accountNames){}
     @GetMapping("/statements/{id}/activity") public List<StatementHistoryService.Activity> activity(Authentication a,@PathVariable long id){
         require(a,"CB-SET-05",PermissionAction.VIEW);statements.detail(id);return history.activity(id);
     }
@@ -80,7 +80,7 @@ public class PortalOperationsController {
     @GetMapping("/vouchers") public Listing list(Authentication a,@RequestParam(required=false)@DateTimeFormat(iso=DateTimeFormat.ISO.DATE)LocalDate from,@RequestParam(required=false)@DateTimeFormat(iso=DateTimeFormat.ISO.DATE)LocalDate to,@RequestParam(required=false)String search,@RequestParam(defaultValue="0")int page){
         voucher(a,PermissionAction.VIEW);return vouchers.list(from,to,search,page);
     }
-    @GetMapping("/vouchers/options") public VoucherOptions options(Authentication a){voucher(a,PermissionAction.VIEW);return new VoucherOptions(master.uploadAccounts(),vouchers.presets(),source.defaultMonth());}
+    @GetMapping("/vouchers/options") public VoucherOptions options(Authentication a){voucher(a,PermissionAction.VIEW);return new VoucherOptions(master.uploadAccounts(),vouchers.presets(),source.defaultMonth(),vouchers.accountNames());}
     @GetMapping("/vouchers/groups") public Groups groups(Authentication a,@RequestParam String month,@RequestParam(defaultValue="")String search,@RequestParam(defaultValue="0")int page){voucher(a,PermissionAction.VIEW);return vouchers.groups(month,search,page);}
     @GetMapping("/vouchers/groups/items") public Listing groupItems(Authentication a,@RequestParam long accountId,@RequestParam String month,@RequestParam(defaultValue="0")int page){voucher(a,PermissionAction.VIEW);return vouchers.groupItems(accountId,month,page);}
     @GetMapping("/vouchers/groups/export") public ResponseEntity<byte[]> groupExport(Authentication a,@RequestParam long accountId,@RequestParam String month,HttpServletRequest r){return PortalAdminController.file(vouchers.downloadGroup(accountId,month,voucher(a,PermissionAction.DOWNLOAD),r.getRemoteAddr()),"quick-vouchers_"+accountId+"_"+month+".xls","application/vnd.ms-excel");}
