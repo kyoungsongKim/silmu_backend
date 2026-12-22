@@ -35,7 +35,7 @@ public class AuthService {
             throw new BadCredentialsException("Invalid credentials");
         }
         var account = user.get();
-        return new LoginResponse(tokens.createToken(account.getId()), "Bearer",
+        return new LoginResponse(tokens.createToken(account.getId(), account.getAuthVersion()), "Bearer",
                 tokens.expiresInSeconds(), UserResponse.from(account));
     }
 

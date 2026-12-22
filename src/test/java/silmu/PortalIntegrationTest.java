@@ -35,6 +35,55 @@ class PortalIntegrationTest {
     @Autowired SettlementRepository db;@Autowired SecretCrypto crypto;@Autowired ContractWorkflowService contracts;@Autowired CardApiTokens cardTokens;
     @Autowired org.springframework.context.ApplicationContext context;
     String login,authorization;long actor;
+    @Test void managedLoginAccountsStartWithoutMenusAndResetPasswordsAndSessions()throws Exception {
+        String id="managed-"+UUID.randomUUID(),password="Managed-initial-password!",replacement="Managed-replacement-password!";
+        var form=Map.of("loginId",id.toUpperCase(Locale.ROOT),"name","Managed User","email",id+"@example.invalid","password",password);
+        mvc.perform(post("/api/portal/accounts").contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(form))).andExpect(status().isUnauthorized());
+        long account=postJson("/api/portal/accounts",form,authorization).path("id").asLong();
+        assertThat(jdbc.queryForObject("SELECT g.code FROM admin_user a JOIN role_group g ON g.id=a.role_group_id WHERE a.id=?",String.class,account)).isEqualTo("INDIVIDUAL");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM page_permission WHERE admin_user_id=?",Integer.class,account)).isZero();
+        String hash=jdbc.queryForObject("SELECT password_hash FROM silmu_users WHERE id=?",String.class,id);
+        assertThat(hash).isNotEqualTo(password);assertThat(passwords.matches(password,hash)).isTrue();
+        var listed=mvc.perform(get("/api/portal/accounts").header("Authorization",authorization))
+            .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store")).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+        assertThat(listed).contains(id).doesNotContain(password,hash,"passwordHash");
+        String token=postJson("/api/auth/sign-in",Map.of("userId",id,"password",password),"").path("accessToken").asText();
+        String bearer="Bearer "+token;
+        mvc.perform(get("/api/portal/users").header("Authorization",bearer)).andExpect(status().isForbidden());
+        mvc.perform(get("/api/portal/accounts").header("Authorization",bearer)).andExpect(status().isForbidden());
+        mvc.perform(put("/api/portal/accounts/"+account+"/password").header("Authorization",bearer).contentType(MediaType.APPLICATION_JSON)
+            .content(json.writeValueAsBytes(Map.of("password",replacement)))).andExpect(status().isForbidden());
+        mvc.perform(get("/api/portal/management/admins").header("Authorization",authorization))
+            .andExpect(status().isOk()).andExpect(jsonPath("$[?(@.loginId == '"+id+"')].id").value(org.hamcrest.Matchers.contains((int)account)));
+        long page=jdbc.queryForObject("SELECT id FROM page WHERE page_code='CB-SET-01'",Long.class);
+        mvc.perform(put("/api/portal/management/permissions").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON)
+            .content(json.writeValueAsBytes(Map.of("rules",List.of(Map.of("pageId",page,"adminId",account,"view",true)))))).andExpect(status().isOk());
+        mvc.perform(get("/api/portal/users").header("Authorization",bearer)).andExpect(status().isOk());
+        mvc.perform(put("/api/portal/accounts/"+account+"/password").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON)
+            .content(json.writeValueAsBytes(Map.of("password",replacement)))).andExpect(status().isNoContent()).andExpect(header().string("Cache-Control","no-store"));
+        em.clear();
+        mvc.perform(post("/api/auth/sign-in").contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("userId",id,"password",password)))).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/auth/me").header("Authorization",bearer)).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/portal/users").header("Authorization",bearer)).andExpect(status().isUnauthorized());
+        String updated=postJson("/api/auth/sign-in",Map.of("userId",id,"password",replacement),"").path("accessToken").asText();
+        mvc.perform(get("/api/portal/users").header("Authorization","Bearer "+updated)).andExpect(status().isOk());
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE action='RESET_PASSWORD' AND target=?",Integer.class,"admin_user:"+account)).isEqualTo(1);
+        mvc.perform(post("/api/portal/accounts").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(form))).andExpect(status().isConflict());
+    }
+    @Test void managedAccountsRejectInvalidCredentialsAndUnprivilegedMutations()throws Exception {
+        String id="managed-invalid-"+UUID.randomUUID();
+        var form=new HashMap<String,Object>(Map.of("loginId",id,"name","Invalid User","email",id+"@example.invalid","password","short"));
+        mvc.perform(post("/api/portal/accounts").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(form))).andExpect(status().isBadRequest());
+        form.put("password","가".repeat(25));
+        mvc.perform(post("/api/portal/accounts").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(form))).andExpect(status().isBadRequest());
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM silmu_users WHERE id=?",Integer.class,id)).isZero();
+        form.put("password","Managed-valid-password!");form.put("loginId","invalid login");
+        mvc.perform(post("/api/portal/accounts").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(form))).andExpect(status().isBadRequest());
+        jdbc.update("UPDATE admin_user SET role_group_id=(SELECT id FROM role_group WHERE code='VIEWER') WHERE id=?",actor);em.clear();
+        form.put("loginId",id);
+        mvc.perform(post("/api/portal/accounts").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(form))).andExpect(status().isForbidden());
+        mvc.perform(put("/api/portal/accounts/"+actor+"/password").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("password","Managed-valid-password!")))).andExpect(status().isForbidden());
+    }
     @Test void personExpenseSeriesAndAiSuppliesPersistThroughPreviewSaveAndExcel()throws Exception {
         var f=pointFixture("Manufacturing user","2026-12",1000L);
         assertThat(master.memberForm(f.user()).accountCodeSeries()).isEqualTo("8");

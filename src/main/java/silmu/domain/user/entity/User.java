@@ -19,6 +19,8 @@ public class User {
     private String role;
     @Column(nullable = false)
     private boolean enabled;
+    @Column(name = "auth_version", nullable = false)
+    private long authVersion;
 
     protected User() {}
 
@@ -27,4 +29,5 @@ public class User {
     public String getPasswordHash() { return passwordHash; }
     public String getRole() { return role; }
     public boolean isEnabled() { return enabled; }
+    public long getAuthVersion() { return authVersion; }
 }

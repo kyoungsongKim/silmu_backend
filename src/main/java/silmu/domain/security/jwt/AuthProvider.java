@@ -33,20 +33,31 @@ public class AuthProvider {
     }
 
     public String createToken(String userId) {
+        return createToken(userId, 0);
+    }
+
+    public String createToken(String userId, long authVersion) {
         var now = Instant.now();
-        return Jwts.builder().setIssuer(issuer).setSubject(userId)
+        return Jwts.builder().setIssuer(issuer).setSubject(userId).claim("av", authVersion)
                 .setIssuedAt(Date.from(now)).setExpiration(Date.from(now.plus(ttl)))
                 .signWith(key, SignatureAlgorithm.HS256).compact();
     }
 
     public String getUserId(String token) {
+        return getIdentity(token).userId();
+    }
+
+    public record Identity(String userId, long authVersion) {}
+
+    public Identity getIdentity(String token) {
         var claims = Jwts.parserBuilder().setSigningKey(key).requireIssuer(issuer)
                 .build().parseClaimsJws(token).getBody();
         if (claims.getSubject() == null || claims.getSubject().isBlank()
                 || claims.getExpiration() == null) {
             throw new IllegalArgumentException("Invalid token claims");
         }
-        return claims.getSubject();
+        Long version = claims.get("av", Long.class);
+        return new Identity(claims.getSubject(), version == null ? 0 : version);
     }
 
     public long expiresInSeconds() { return ttl.toSeconds(); }

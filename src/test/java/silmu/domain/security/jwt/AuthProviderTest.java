@@ -24,6 +24,17 @@ class AuthProviderTest {
     }
 
     @Test
+    void restoresTheAccountSessionVersionAndAcceptsExistingVersionZeroTokens() {
+        assertThat(tokens.getIdentity(tokens.createToken("alice", 7)))
+                .isEqualTo(new AuthProvider.Identity("alice", 7));
+        var key = Keys.hmacShaKeyFor(SECRET.getBytes(StandardCharsets.UTF_8));
+        var existing = Jwts.builder().setIssuer("silmu").setSubject("alice")
+                .setExpiration(Date.from(Instant.now().plusSeconds(60)))
+                .signWith(key, SignatureAlgorithm.HS256).compact();
+        assertThat(tokens.getIdentity(existing)).isEqualTo(new AuthProvider.Identity("alice", 0));
+    }
+
+    @Test
     void rejectsOtherApplicationsAndOtherSigningKeys() {
         var otherIssuer = new AuthProvider(SECRET, "teatime", Duration.ofHours(1));
         var otherKey = new AuthProvider(SECRET + "different", "silmu", Duration.ofHours(1));
