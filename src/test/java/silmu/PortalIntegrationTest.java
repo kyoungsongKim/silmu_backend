@@ -988,6 +988,8 @@ class PortalIntegrationTest {
         for(long voucherId:ids){
             var lines=json.readTree(jdbc.queryForObject("SELECT lines_json FROM quick_voucher WHERE id=?",String.class,voucherId));
             assertThat(lines.get(0).path("summary").asText()).isEqualTo(expectedMemo);
+            String sourceKey=jdbc.queryForObject("SELECT source_key FROM quick_voucher WHERE id=?",String.class,voucherId);
+            assertThat(lines.get(0).path("partnerCode").asText()).isEqualTo("FEE".equals(sourceKey)?"55487":"");
         }
         var export=mvc.perform(post("/api/portal/vouchers/export").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON)
             .content(json.writeValueAsBytes(Map.of("ids",ids)))).andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray();
@@ -997,6 +999,9 @@ class PortalIntegrationTest {
                 assertThat(workbook.getSheetAt(0).getRow(12+i).getCell(11).getStringCellValue()).isEqualTo(expectedMemo);
                 assertThat(workbook.getSheetAt(0).getRow(12+i).getCell(2).getStringCellValue()).isEqualTo(expectedMemo);
             }
+            var codes=new ArrayList<String>();
+            for(int i=0;i<ids.size();i++)codes.add(workbook.getSheetAt(0).getRow(12+i).getCell(8).getStringCellValue());
+            assertThat(codes).containsExactlyInAnyOrder("55487","","");
         }
         mvc.perform(get("/api/portal/mail/history").param("statement",""+id).header("Authorization",authorization))
             .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(2)).andExpect(jsonPath("$[0].requestedAt").isNotEmpty());
