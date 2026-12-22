@@ -44,7 +44,7 @@ public class SettlementVoucherService {
             var row=rows.get(selected.key());
             String accountName=selected.accountName()==null?row.accountName():selected.accountName();
             var line=new LineInput(selected.accountCode()==null?row.accountCode():selected.accountCode(),accountName,
-                row.displayAmount(),"FEE".equals(row.sourceKey())?"55487":selected.partnerCode(),selected.partnerName(),selected.summaryCode(),selected.summary()==null?row.memo(accountName):selected.summary(),selected.businessNumber(),selected.siteCode(),row.date());
+                row.displayAmount(),"FEE".equals(row.sourceKey())?"55487":selected.partnerCode(),"FEE".equals(row.sourceKey())?"55487":selected.partnerName(),selected.summaryCode(),selected.summary()==null?row.memo(accountName):selected.summary(),selected.businessNumber(),selected.siteCode(),row.date());
             String lines;try{lines=json.writeValueAsString(List.of(line));}catch(Exception ex){throw new IllegalStateException(ex);}
             long id=vouchers.save(null,new Input(null,UUID.randomUUID().toString(),null,row.direction(),accountId,"",row.merchant(),lines),actor,ip);
             var voucher=repository.get(id,false);voucher.sourceSettlementId=row.statementId();voucher.sourceKey=row.sourceKey();repository.flush();

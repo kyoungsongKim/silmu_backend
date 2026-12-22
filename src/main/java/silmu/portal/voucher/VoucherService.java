@@ -83,7 +83,7 @@ public class VoucherService {
         if(vouchers.isEmpty())bad("qv.select");
         List<QuickVoucherWorkbook.UploadRow> rows=new ArrayList<>();String accountHash=null;
         for(var v:vouchers) {
-            var lines=readLines(v.linesJson);
+            var lines=data(v).lines();
             String selectedHash=repository.account(v.accountId).hash();
             if(accountHash!=null&&!Objects.equals(accountHash,selectedHash))bad("qv.sameAccount");
             accountHash=selectedHash;
@@ -94,9 +94,8 @@ public class VoucherService {
                 BigDecimal groupTotal=lines.subList(start,end).stream().map(LineInput::amount).reduce(BigDecimal.ZERO,BigDecimal::add);
                 for(int i=start;i<end;i++) {
                     var l=lines.get(i);boolean first=i==start,deposit=v.direction.equals("DEPOSIT");
-                    String partnerCode="FEE".equals(v.sourceKey)&&(l.partnerCode()==null||l.partnerCode().isBlank())?"55487":l.partnerCode();
                     rows.add(new QuickVoucherWorkbook.UploadRow(first?date:null,first?v.summaryCode:null,first?(v.sourceSettlementId==null?v.summary:l.summary()):null,
-                        first&&deposit?groupTotal:null,first&&!deposit?groupTotal:null,l.amount(),l.accountCode(),l.accountName(),partnerCode,l.partnerName(),l.summaryCode(),l.summary(),l.businessNumber(),l.siteCode()));
+                        first&&deposit?groupTotal:null,first&&!deposit?groupTotal:null,l.amount(),l.accountCode(),l.accountName(),l.partnerCode(),l.partnerName(),l.summaryCode(),l.summary(),l.businessNumber(),l.siteCode()));
                 }
                 start=end;
             }
@@ -125,7 +124,17 @@ public class VoucherService {
     private String text(String value,int max,boolean required) {
         value=Objects.toString(value,"").trim();if(value.length()>max||required&&value.isBlank())bad("qv.invalid");return value;
     }
-    private Data data(Voucher v){return new Data(v.voucherDate,v.direction,v.accountId,v.summaryCode,v.summary,readLines(v.linesJson).stream().map(l->l.date()==null?l.dated(v.voucherDate):l).toList());}
+    private Data data(Voucher v){
+        var lines=readLines(v.linesJson).stream().map(l->{
+            var row=l.date()==null?l.dated(v.voucherDate):l;
+            if(!"FEE".equals(v.sourceKey))return row;
+            return new LineInput(row.accountCode(),row.accountName(),row.amount(),
+                row.partnerCode()==null||row.partnerCode().isBlank()?"55487":row.partnerCode(),
+                row.partnerName()==null||row.partnerName().isBlank()?"55487":row.partnerName(),
+                row.summaryCode(),row.summary(),row.businessNumber(),row.siteCode(),row.date());
+        }).toList();
+        return new Data(v.voucherDate,v.direction,v.accountId,v.summaryCode,v.summary,lines);
+    }
     private List<LineInput> readLines(String value) {
         if(value==null||value.length()>150000)bad("qv.invalid");
         try{return json.readValue(value,new TypeReference<List<LineInput>>(){});}catch(Exception ex){bad("qv.invalid");return null;}
