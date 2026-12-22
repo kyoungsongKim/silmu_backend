@@ -22,6 +22,7 @@ class VoucherAccountNamesTest {
             mock(AuditService.class), Clock.systemUTC(), new QuickVoucherWorkbook());
         assertThat(service.accountNames()).containsEntry("831","수수료").containsEntry("811","복리후생비")
             .containsEntry("830","소모품").containsEntry("825","교육훈련비").containsEntry("9400","등록 계정")
+            .containsEntry("511","복리후생비").containsEntry("530","소모품").containsEntry("531","수수료")
             .doesNotContainKey("");
     }
 }

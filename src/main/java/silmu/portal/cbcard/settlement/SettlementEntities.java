@@ -20,6 +20,7 @@ public final class SettlementEntities {
         public String pinHash; public byte[] pinEnc; public boolean pinChangeRequired = true; public int pinFailCount;
         public LocalDateTime lockedUntil; public String status; public long authVersion;
         public boolean smsFeeEnabled;
+        @Column(length=1) public String accountCodeSeries = "8";
         @Column(length=4000) public String additionalEmails = "";
     }
     @Entity(name="CBCard") @Table(name="card") public static class Card extends Row {

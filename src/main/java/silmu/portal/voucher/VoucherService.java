@@ -33,6 +33,9 @@ public class VoucherService {
             .forEach(c->names.putIfAbsent(c.account().trim(),c.ko()));
         names.putAll(Map.of("212","비품(물품장비)","254","등기운반비","811","복리후생비","821","보험료",
             "824","보험료","825","교육훈련비","830","소모품","831","수수료"));
+        new LinkedHashMap<>(names).forEach((code,name)->{
+            if(code.matches("[58][0-9]{2,}"))names.putIfAbsent(VoucherAccountRules.code(code,code.startsWith("8")?"5":"8"),name);
+        });
         return names;
     }
     private String month(String month){try{var m=YearMonth.parse(month);if(m.getYear()<1900||m.getYear()>9999)bad("qv.invalid");return m.toString();}catch(Exception ex){bad("qv.invalid");return null;}}

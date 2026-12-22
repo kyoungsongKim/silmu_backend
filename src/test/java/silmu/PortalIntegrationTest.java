@@ -35,6 +35,58 @@ class PortalIntegrationTest {
     @Autowired SettlementRepository db;@Autowired SecretCrypto crypto;@Autowired ContractWorkflowService contracts;@Autowired CardApiTokens cardTokens;
     @Autowired org.springframework.context.ApplicationContext context;
     String login,authorization;long actor;
+    @Test void personExpenseSeriesAndAiSuppliesPersistThroughPreviewSaveAndExcel()throws Exception {
+        var f=pointFixture("Manufacturing user","2026-12",1000L);
+        assertThat(master.memberForm(f.user()).accountCodeSeries()).isEqualTo("8");
+        var category=new SettlementEntities.Category();category.nameKo="복리후생비";category.nameEn="Welfare";
+        category.nameVi="Welfare";category.nameTh="Welfare";category.accountCode="811";db.save(category);
+        var line=db.query(SettlementEntities.Line.class,"from CBLine where settlementId=:id","id",f.id()).getFirst();
+        line.categoryId=category.id;line.content="AWS 관련 회의";
+        var tx=db.get(SettlementEntities.Tx.class,line.transactionId);tx.merchant="Test Restaurant";db.flush();
+        String path="/api/portal/vouchers/settlements?accountId="+f.cards().getFirst().id+"&month=2026-12";
+        for(String series:List.of("5","8","5")){
+            var body=(com.fasterxml.jackson.databind.node.ObjectNode)json.readTree(mvc.perform(get("/api/portal/users/form").param("id",""+f.user()).header("Authorization",authorization))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8)).path("form");
+            body.put("accountCodeSeries",series);
+            mvc.perform(put("/api/portal/users/"+f.user()).header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(body))).andExpect(status().isOk());
+            assertThat(master.memberForm(f.user()).accountCodeSeries()).isEqualTo(series);
+            mvc.perform(get(path).header("Authorization",authorization)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.rows[0].accountCode").value(series+"11"))
+                .andExpect(jsonPath("$.rows[0].accountName").value("복리후생비"));
+        }
+        var invalid=member("Manufacturing user",db.get(SettlementEntities.Member.class,f.user()).email,"4000000000008877");
+        invalid.put("accountCodeSeries","7");
+        mvc.perform(put("/api/portal/users/"+f.user()).header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(invalid))).andExpect(status().isBadRequest());
+        assertThat(master.memberForm(f.user()).accountCodeSeries()).isEqualTo("5");
+        var legacyBody=(com.fasterxml.jackson.databind.node.ObjectNode)json.readTree(mvc.perform(get("/api/portal/users/form").param("id",""+f.user()).header("Authorization",authorization))
+            .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8)).path("form");
+        legacyBody.remove("accountCodeSeries");
+        mvc.perform(put("/api/portal/users/"+f.user()).header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(legacyBody))).andExpect(status().isOk());
+        assertThat(master.memberForm(f.user()).accountCodeSeries()).isEqualTo("5");
+        category.accountCode="212";db.flush();
+        mvc.perform(get(path).header("Authorization",authorization)).andExpect(status().isOk()).andExpect(jsonPath("$.rows[0].accountCode").value("212"));
+        category.accountCode="811";
+        for(String merchant:List.of("AWS EMEA","ANTHROPIC *CLAUDE","OPENAI *CHATGPT")){
+            tx.merchant=merchant;db.flush();
+            mvc.perform(get(path).header("Authorization",authorization)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.rows[0].accountCode").value("530"))
+                .andExpect(jsonPath("$.rows[0].accountName").value("소모품"))
+                .andExpect(jsonPath("$.rows[0].accountCodeSeries").value("5"));
+        }
+        var preview=json.readTree(mvc.perform(get(path).header("Authorization",authorization)).andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8)).path("rows").get(0);
+        postJson("/api/portal/vouchers/settlements",Map.of("accountId",f.cards().getFirst().id,"month","2026-12","itemsJson",json.writeValueAsString(List.of(
+            Map.of("key",preview.path("key").asText(),"version",preview.path("version").asLong(),"accountCode","830","accountName","소모품")))),authorization);
+        long id=jdbc.queryForObject("SELECT id FROM quick_voucher WHERE source_settlement_id=?",Long.class,f.id());
+        var saved=json.readTree(jdbc.queryForObject("SELECT lines_json FROM quick_voucher WHERE id=?",String.class,id)).get(0);
+        assertThat(saved.path("accountCode").asText()).isEqualTo("530");
+        assertThat(saved.path("accountName").asText()).isEqualTo("소모품");
+        var bytes=mvc.perform(post("/api/portal/vouchers/export").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("ids",List.of(id)))))
+            .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray();
+        try(var workbook=new org.apache.poi.hssf.usermodel.HSSFWorkbook(new java.io.ByteArrayInputStream(bytes))){
+            assertThat(workbook.getSheetAt(0).getRow(12).getCell(6).getStringCellValue()).isEqualTo("530");
+            assertThat(workbook.getSheetAt(0).getRow(12).getCell(7).getStringCellValue()).isEqualTo("소모품");
+        }
+    }
     @Test void checkupDatesAndPhonesAcceptSeparatorsAndExportIndependentFormats()throws Exception {
         var values=CheckupWorkbookTest.valid();values[1]="1996.1.1";values[3]="010.1234.5678";
         var upload=new MockMultipartFile("file","formatted.xlsx","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",CheckupWorkbookTest.file(values));

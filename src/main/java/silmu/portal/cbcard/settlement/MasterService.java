@@ -40,7 +40,7 @@ public class MasterService {
             .filter(u->status==null||status.isBlank()||status.equals(u.status))
             .filter(u->search==null||search.isBlank()||(u.name+" "+u.email).toLowerCase(Locale.ROOT).contains(search.toLowerCase(Locale.ROOT)))
             .map(u->new MemberView(u.id,u.name,u.email,u.businessUnitId,units.get(u.businessUnitId),u.lang,u.status,
-                cards.stream().filter(c->c.cardUserId.equals(u.id)).map(this::cardView).toList(),grades.get(u.id),u.additionalEmails,u.smsFeeEnabled)).toList();
+                cards.stream().filter(c->c.cardUserId.equals(u.id)).map(this::cardView).toList(),grades.get(u.id),u.additionalEmails,u.smsFeeEnabled,u.accountCodeSeries)).toList();
     }
     public List<UploadAccount> uploadAccounts() {
         Map<Long,Member> users=new HashMap<>();db.query(Member.class,"from CBMember where status='ACTIVE'").forEach(u->users.put(u.id,u));
@@ -70,7 +70,7 @@ public class MasterService {
         var cards=db.query(Card.class,"from CBCard where cardUserId=:user order by id","user",id);
         var card=cards.isEmpty()?null:cards.getFirst();
         return new MemberForm(u.id,u.name,u.email,u.businessUnitId,u.lang,"",u.status,db.get(Unit.class,u.businessUnitId).name,"","",
-            card==null?"":card.bankName,card==null?null:card.contractStart,card==null?null:card.contractEnd,card==null?null:card.remainingPoints,card==null?null:card.cardLimit,u.additionalEmails,card==null?null:card.version);
+            card==null?"":card.bankName,card==null?null:card.contractStart,card==null?null:card.contractEnd,card==null?null:card.remainingPoints,card==null?null:card.cardLimit,u.additionalEmails,card==null?null:card.version,u.accountCodeSeries);
     }
     public record PinInfo(String pin,boolean locked) {}
     public PinInfo memberPin(long id,long actor,String ip) {
@@ -105,6 +105,10 @@ public class MasterService {
         }
         if(unitId==null)bad("cb.invalid");db.get(Unit.class,unitId);
         var u=form.id()==null?new Member():db.lock(Member.class,form.id());
+        if(form.accountCodeSeries()!=null){
+            if(!Set.of("5","8").contains(form.accountCodeSeries()))bad("cb.invalid");
+            u.accountCodeSeries=form.accountCodeSeries();
+        }
         if(u.id==null&&(form.pin()==null||!form.pin().matches("[0-9]{4}")))bad("cb.pinInvalid");
         u.name=form.name().trim();u.email=form.email().trim().toLowerCase(Locale.ROOT);
         u.additionalEmails=silmu.portal.mail.RecipientEmails.normalizeAdditional(u.email,form.additionalEmails()==null?u.additionalEmails:form.additionalEmails());

@@ -10,7 +10,7 @@ public final class SettlementViews {
     public record UploadAccount(long id,String name,String unit,String bank,String last4) {}
     public record CardView(long id,long userId,String last4,String bank,String accountLast4,
                            String status,LocalDate start,LocalDate end,Long remainingPoints,Long cardLimit) {}
-    public record MemberView(long id,String name,String email,long unitId,String unit,String lang,String status,List<CardView> cards,String grade,String additionalEmails,boolean smsFeeEnabled) {}
+    public record MemberView(long id,String name,String email,long unitId,String unit,String lang,String status,List<CardView> cards,String grade,String additionalEmails,boolean smsFeeEnabled,String accountCodeSeries) {}
     public record CategoryView(long id,String ko,String en,String vi,String th,String account,boolean active) {
         public String label(String language) { return switch(language) {case "en"->en;case "vi"->vi;case "th"->th;default->ko;}; }
     }
