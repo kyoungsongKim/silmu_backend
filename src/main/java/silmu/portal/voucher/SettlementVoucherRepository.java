@@ -10,7 +10,7 @@ import org.springframework.stereotype.Repository;
 @Repository
 public class SettlementVoucherRepository {
     public record Source(long statementId,long version,String sourceKey,LocalDate date,BigDecimal amount,
-        String merchant,String accountCode,String accountName,String name,String unit,String status) {
+        String merchant,String accountCode,String accountName,String name,String unit,String status,String content) {
         @com.fasterxml.jackson.annotation.JsonProperty public String key(){return statementId+":"+sourceKey;}
         @com.fasterxml.jackson.annotation.JsonProperty public BigDecimal displayAmount(){return amount.abs();}
         @com.fasterxml.jackson.annotation.JsonProperty public String direction(){return amount.signum()<0?"DEPOSIT":"WITHDRAWAL";}
@@ -23,7 +23,7 @@ public class SettlementVoucherRepository {
     private static final String SQL="""
         SELECT s.id statement_id,s.version,CONCAT('LINE:',l.id) source_key,t.tx_date,
           COALESCE(l.adjusted_amount,t.amount) amount,t.merchant,c.account_code,c.name_ko account_name,
-          u.name,b.name unit,s.status
+          u.name,b.name unit,s.status,l.content
         FROM settlement s JOIN settlement_line l ON l.settlement_id=s.id
         JOIN `transaction` t ON t.id=l.transaction_id JOIN card ca ON ca.id=t.card_id AND ca.card_user_id=s.card_user_id
         JOIN card_user u ON u.id=s.card_user_id JOIN business_unit b ON b.id=u.business_unit_id
@@ -33,7 +33,7 @@ public class SettlementVoucherRepository {
           AND (:includeExcluded=TRUE OR NOT EXISTS (SELECT 1 FROM voucher_source_exclusion e WHERE e.settlement_id=s.id AND e.source_key=CONCAT('LINE:',l.id)))
         UNION ALL
         SELECT s.id,s.version,'FEE',LAST_DAY(CONCAT(s.`year_month`,'-01')),s.sms_fee_cas,
-          c.name_ko,c.account_code,c.name_ko,u.name,b.name,s.status
+          c.name_ko,c.account_code,c.name_ko,u.name,b.name,s.status,'' content
         FROM settlement s
         JOIN settlement_line l ON l.id=(SELECT MIN(first_line.id) FROM settlement_line first_line WHERE first_line.settlement_id=s.id)
         JOIN `transaction` t ON t.id=l.transaction_id JOIN card ca ON ca.id=t.card_id AND ca.card_user_id=s.card_user_id
@@ -46,7 +46,7 @@ public class SettlementVoucherRepository {
     private final RowMapper<Source> mapper=(rs,n)->new Source(rs.getLong("statement_id"),rs.getLong("version"),rs.getString("source_key"),
         rs.getObject("tx_date",LocalDate.class),rs.getBigDecimal("amount"),rs.getString("merchant"),
         Objects.toString(rs.getString("account_code"),""),Objects.toString(rs.getString("account_name"),""),
-        rs.getString("name"),rs.getString("unit"),rs.getString("status"));
+        rs.getString("name"),rs.getString("unit"),rs.getString("status"),Objects.toString(rs.getString("content"),""));
     private MapSqlParameterSource params(String hash,String month){return new MapSqlParameterSource("hash",hash).addValue("month",month).addValue("includeExcluded",false);}
     public long count(String hash,String month){return jdbc.queryForObject("SELECT COUNT(*) FROM ("+SQL+") source",params(hash,month),Long.class);}
     public List<Source> page(String hash,String month,int page){

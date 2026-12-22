@@ -86,7 +86,7 @@ public class VoucherService {
                 BigDecimal groupTotal=lines.subList(start,end).stream().map(LineInput::amount).reduce(BigDecimal.ZERO,BigDecimal::add);
                 for(int i=start;i<end;i++) {
                     var l=lines.get(i);boolean first=i==start,deposit=v.direction.equals("DEPOSIT");
-                    rows.add(new QuickVoucherWorkbook.UploadRow(first?date:null,first?v.summaryCode:null,first?v.summary:null,
+                    rows.add(new QuickVoucherWorkbook.UploadRow(first?date:null,first?v.summaryCode:null,first?(v.sourceSettlementId==null?v.summary:l.summary()):null,
                         first&&deposit?groupTotal:null,first&&!deposit?groupTotal:null,l.amount(),l.accountCode(),l.accountName(),l.partnerCode(),l.partnerName(),l.summaryCode(),l.summary(),l.businessNumber(),l.siteCode()));
                 }
                 start=end;

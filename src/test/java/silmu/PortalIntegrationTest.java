@@ -944,6 +944,8 @@ class PortalIntegrationTest {
         var source=json.readTree(mvc.perform(get("/api/portal/vouchers/settlements").param("accountId",""+account).param("month","2099-07").header("Authorization",authorization))
             .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));
         assertThat(source.path("rows").size()).isEqualTo(3);
+        for(var row:source.path("rows"))assertThat(row.path("content").asText())
+            .isEqualTo(row.path("sourceKey").asText().equals("FEE")?"":"Persisted business purpose");
         var excluded=new ArrayList<Map<String,Object>>();
         for(var row:source.path("rows"))if(row.path("sourceKey").asText().equals("FEE")||excluded.isEmpty())
             excluded.add(Map.of("key",row.path("key").asText(),"version",row.path("version").asLong()));
@@ -991,7 +993,10 @@ class PortalIntegrationTest {
             .content(json.writeValueAsBytes(Map.of("ids",ids)))).andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray();
         try(var workbook=new org.apache.poi.hssf.usermodel.HSSFWorkbook(new java.io.ByteArrayInputStream(export))){
             assertThat(workbook.getNumberOfSheets()).isPositive();
-            for(int i=0;i<ids.size();i++)assertThat(workbook.getSheetAt(0).getRow(12+i).getCell(11).getStringCellValue()).isEqualTo(expectedMemo);
+            for(int i=0;i<ids.size();i++){
+                assertThat(workbook.getSheetAt(0).getRow(12+i).getCell(11).getStringCellValue()).isEqualTo(expectedMemo);
+                assertThat(workbook.getSheetAt(0).getRow(12+i).getCell(2).getStringCellValue()).isEqualTo(expectedMemo);
+            }
         }
         mvc.perform(get("/api/portal/mail/history").param("statement",""+id).header("Authorization",authorization))
             .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(2)).andExpect(jsonPath("$[0].requestedAt").isNotEmpty());
