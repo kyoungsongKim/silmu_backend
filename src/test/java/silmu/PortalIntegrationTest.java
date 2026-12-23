@@ -1265,7 +1265,7 @@ class PortalIntegrationTest {
         db.flush();mvc.perform(get("/api/portal/points/history").param("year","2026").param("user",""+two.user()).header("Authorization",authorization)).andExpect(status().isOk()).andExpect(jsonPath("$.accruals[0].limitAmount").value("60000"));
         limits.save(new PointLimitModels.Limits(0L,0L,0L),actor,"test");
         var s=db.get(SettlementEntities.Statement.class,one.id());accrual.reconcile(s,actor,"test");assertThat(one.cards()).extracting(c->c.remainingPoints).containsExactly(31000L,31000L);
-        accrual.reverse(s,actor,"test");accrual.reconcile(s,actor,"test");assertThat(one.cards()).extracting(c->c.remainingPoints).containsExactly(31000L,31000L);
+        accrual.reverse(s,actor,"test");s.status="DRAFT";db.flush();s.status="APPROVED";db.flush();accrual.reconcile(s,actor,"test");assertThat(one.cards()).extracting(c->c.remainingPoints).containsExactly(31000L,31000L);
         var fresh=pointFixture("No accrual","2026-11",1000L);rateService(clock).save(fresh.user(),new PointRateModels.Input(1,null),actor,"test");var next=db.get(SettlementEntities.Statement.class,fresh.id());next.status="APPROVED";db.flush();accrual.reconcile(next,actor,"test");assertThat(fresh.cards().getFirst().remainingPoints).isEqualTo(1000L);
         // Migrated historical rows have no cap and must not lose already granted points.
         var legacy=db.query(SettlementEntities.PointAccrual.class,"from CBPointAccrual where settlementId=:id","id",two.id()).getFirst();legacy.limitAmount=null;legacy.points=100000L;legacy.granted=100000L;two.cards().getFirst().remainingPoints=101000L;
