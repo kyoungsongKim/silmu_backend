@@ -62,6 +62,7 @@ public final class SettlementEntities {
         @JdbcTypeCode(SqlTypes.CHAR) public String usageMonth;@JdbcTypeCode(SqlTypes.CHAR) public String accrualMonth;
         public Integer percent;@Column(precision=15,scale=0) public BigDecimal eligibleAmount;
         public Long points;public Long granted;public String state;public Long sourceVersion;public LocalDateTime updatedAt;public LocalDateTime creditedAt;
+        public Long limitAmount;
     }
     @Entity(name="CBUpload") @Table(name="tx_upload") public static class Upload extends Row {
         @Column(name="`year_month`") @JdbcTypeCode(SqlTypes.CHAR) public String yearMonth;

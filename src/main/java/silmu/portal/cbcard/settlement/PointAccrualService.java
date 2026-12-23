@@ -9,8 +9,8 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Service @Transactional
 public class PointAccrualService {
-    private final SettlementRepository db;private final PointLedgerService ledger;private final Clock clock;
-    public PointAccrualService(SettlementRepository db,PointLedgerService ledger,Clock clock){this.db=db;this.ledger=ledger;this.clock=clock;}
+    private final SettlementRepository db;private final PointLedgerService ledger;private final Clock clock;private final PointLimitService limits;
+    public PointAccrualService(SettlementRepository db,PointLedgerService ledger,Clock clock,PointLimitService limits){this.db=db;this.ledger=ledger;this.clock=clock;this.limits=limits;}
     public void process(long id){reconcile(db.lock(Statement.class,id),null,null);}
     public void reconcile(Statement s,Long actor,String ip){
         if(!"APPROVED".equals(s.status)||YearMonth.parse(s.yearMonth).plusMonths(1).isAfter(YearMonth.now(clock)))return;
@@ -22,14 +22,16 @@ public class PointAccrualService {
         }
         var cards=new TreeMap<Long,Card>();for(long id:spending.keySet())cards.put(id,db.lock(Card.class,id));
         var policy=db.lock(PointRate.class,policies.getFirst().id);
+        var ceilings=limits.current();
         for(var entry:spending.entrySet()){
             var card=cards.get(entry.getKey());if(!card.cardUserId.equals(s.cardUserId))MasterService.bad("pp.invalid");
             var rows=db.query(PointAccrual.class,"from CBPointAccrual where settlementId=:id and cardId=:card","id",s.id,"card",card.id);
             var row=rows.isEmpty()?new PointAccrual():rows.getFirst();
             if("CANCELLED".equals(row.state))continue;
-            if(row.id==null){row.settlementId=s.id;row.cardId=card.id;row.granted=0L;}
+            if(row.id==null){row.settlementId=s.id;row.cardId=card.id;row.granted=0L;row.limitAmount=ceilings.forRate(policy.percent);}
             row.policyId=policy.id;row.percent=policy.percent;row.usageMonth=s.yearMonth;row.accrualMonth=YearMonth.parse(s.yearMonth).plusMonths(1).toString();
             row.eligibleAmount=entry.getValue();row.points=entry.getValue().max(BigDecimal.ZERO).multiply(BigDecimal.valueOf(policy.percent)).divide(BigDecimal.valueOf(100),0,RoundingMode.DOWN).longValueExact();
+            if(row.limitAmount!=null)row.points=Math.min(row.points,row.limitAmount);
             row.sourceVersion=s.version;row.updatedAt=LocalDateTime.now(clock);
             long delta=row.points-row.granted;
             if(delta!=0&&card.remainingPoints==null)row.state="PENDING";

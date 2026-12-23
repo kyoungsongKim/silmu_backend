@@ -1241,8 +1241,38 @@ class PortalIntegrationTest {
         statements.reissue(f.id(),s.version,"Revise approved spending",java.time.LocalDateTime.now(context.getBean(java.time.Clock.class)).plusDays(3),Map.of(),actor,"test");assertThat(f.cards().getFirst().remainingPoints).isEqualTo(1000L);assertThat(statements.detail(s.id).statement().pointsDebitedAmount()).isEqualTo("0");
         var policy=db.query(SettlementEntities.PointRate.class,"from CBPointRate where userId=:id and effectiveMonth='2026-12'","id",f.user()).getFirst();assertThatThrownBy(()->rates.save(f.user(),new PointRateModels.Input(1,policy.version),actor,"test")).isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
     }
+    @Test void pointLimitApiValidatesPermissionsAndConcurrentUpdates()throws Exception{
+        String url="/api/portal/points/accrual-limits";
+        mvc.perform(get(url)).andExpect(status().isUnauthorized());
+        mvc.perform(get(url).header("Authorization",authorization)).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store")).andExpect(jsonPath("$.onePercent").value(30000)).andExpect(jsonPath("$.twoPercent").value(60000));
+        mvc.perform(put(url).header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content("{\"onePercent\":-1,\"twoPercent\":60000,\"version\":0}")).andExpect(status().isBadRequest());
+        String input="{\"onePercent\":20000,\"twoPercent\":50000,\"version\":0}";
+        mvc.perform(put(url).header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(input)).andExpect(status().isNoContent());
+        mvc.perform(put(url).header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(input)).andExpect(status().isConflict());
+        mvc.perform(get(url).header("Authorization",authorization)).andExpect(status().isOk()).andExpect(jsonPath("$.onePercent").value(20000)).andExpect(jsonPath("$.version").value(1));
+        jdbc.update("UPDATE admin_user SET role_group_id=(SELECT id FROM role_group WHERE code='VIEWER') WHERE id=?",actor);em.clear();
+        mvc.perform(put(url).header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content("{\"onePercent\":1,\"twoPercent\":2,\"version\":1}")).andExpect(status().isForbidden());
+    }
+    @Test void monthlyLimitsApplyIndependentlyPerCardAndPreserveTheOriginalCeiling()throws Exception{
+        var clock=pointClock("2026-12-01T00:00:00Z");var accrual=accrualService(clock);var limits=context.getBean(PointLimitService.class);
+        var one=pointFixture("Capped one","2026-11",1000L,1000L);var two=pointFixture("Capped two","2026-11",1000L);
+        for(var f:List.of(one,two)){
+            rateService(clock).save(f.user(),new PointRateModels.Input(f==one?1:2,null),actor,"test");
+            for(var line:db.query(SettlementEntities.Line.class,"from CBLine where settlementId=:id","id",f.id()))line.adjustedAmount=new java.math.BigDecimal("5000000");
+            var s=db.get(SettlementEntities.Statement.class,f.id());s.status="APPROVED";db.flush();accrual.reconcile(s,actor,"test");accrual.reconcile(s,actor,"test");
+        }
+        assertThat(one.cards()).extracting(c->c.remainingPoints).containsExactly(31000L,31000L);assertThat(two.cards().getFirst().remainingPoints).isEqualTo(61000L);
+        db.flush();mvc.perform(get("/api/portal/points/history").param("year","2026").param("user",""+two.user()).header("Authorization",authorization)).andExpect(status().isOk()).andExpect(jsonPath("$.accruals[0].limitAmount").value("60000"));
+        limits.save(new PointLimitModels.Limits(0L,0L,0L),actor,"test");
+        var s=db.get(SettlementEntities.Statement.class,one.id());accrual.reconcile(s,actor,"test");assertThat(one.cards()).extracting(c->c.remainingPoints).containsExactly(31000L,31000L);
+        accrual.reverse(s,actor,"test");accrual.reconcile(s,actor,"test");assertThat(one.cards()).extracting(c->c.remainingPoints).containsExactly(31000L,31000L);
+        var fresh=pointFixture("No accrual","2026-11",1000L);rateService(clock).save(fresh.user(),new PointRateModels.Input(1,null),actor,"test");var next=db.get(SettlementEntities.Statement.class,fresh.id());next.status="APPROVED";db.flush();accrual.reconcile(next,actor,"test");assertThat(fresh.cards().getFirst().remainingPoints).isEqualTo(1000L);
+        // Migrated historical rows have no cap and must not lose already granted points.
+        var legacy=db.query(SettlementEntities.PointAccrual.class,"from CBPointAccrual where settlementId=:id","id",two.id()).getFirst();legacy.limitAmount=null;legacy.points=100000L;legacy.granted=100000L;two.cards().getFirst().remainingPoints=101000L;
+        accrual.reconcile(db.get(SettlementEntities.Statement.class,two.id()),actor,"test");assertThat(two.cards().getFirst().remainingPoints).isEqualTo(101000L);
+    }
     PointRateService rateService(java.time.Clock clock){return new PointRateService(db,clock,context.getBean(silmu.portal.common.AuditService.class));}
-    PointAccrualService accrualService(java.time.Clock clock){return new PointAccrualService(db,new PointLedgerService(db,context.getBean(silmu.portal.common.AuditService.class),clock),clock);}
+    PointAccrualService accrualService(java.time.Clock clock){return new PointAccrualService(db,new PointLedgerService(db,context.getBean(silmu.portal.common.AuditService.class),clock),clock,context.getBean(PointLimitService.class));}
     @Test void novemberSpendingFirstAccruesInDecemberAtPersonalRatesOnceAndFloorsPerCard()throws Exception{
         var clock=pointClock("2026-12-01T00:00:00Z");var rates=rateService(clock);var accrual=accrualService(clock);
         var one=pointFixture("One percent","2026-11",1000L);var two=pointFixture("Two percent","2026-11",1000L,1000L);
@@ -1259,6 +1289,7 @@ class PortalIntegrationTest {
         accrualService(pointClock("2026-11-30T00:00:00Z")).reconcile(s,actor,"test");assertThat(db.query(SettlementEntities.PointAccrual.class,"from CBPointAccrual where settlementId=:id","id",s.id)).isEmpty();
         accrual.reconcile(s,actor,"test");db.flush();assertThat(context.getBean(PointAccrualRepository.class).due("2026-11")).doesNotContain(s.id);
         var row=db.query(SettlementEntities.PointAccrual.class,"from CBPointAccrual where settlementId=:id","id",s.id).getFirst();assertThat(row.state).isEqualTo("PENDING");assertThat(row.granted).isZero();
+        assertThat(row.limitAmount).isEqualTo(60000L);context.getBean(PointLimitService.class).save(new PointLimitModels.Limits(0L,0L,0L),actor,"test");
         var card=f.cards().getFirst();context.getBean(PointLedgerService.class).adjust(card,500L,actor,"test");db.flush();assertThat(context.getBean(PointAccrualRepository.class).due("2026-11")).contains(s.id);
         accrual.reconcile(s,actor,"test");assertThat(card.remainingPoints).isEqualTo(540L);assertThat(row.state).isEqualTo("POSTED");
         accrual.reverse(s,actor,"test");assertThat(card.remainingPoints).isEqualTo(500L);assertThat(row.state).isEqualTo("REVERSED");
