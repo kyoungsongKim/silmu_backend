@@ -1,0 +1,43 @@
+<html xmlns:th="http://www.thymeleaf.org"><body>
+<div th:fragment="sheet(d)" class="contract-sheet">
+<table class="columns"><tr><td class="column">
+<h1>CB카드 서비스 계약서<br/>(CAS BANK 한국점)</h1>
+<h2 th:text="${'0) '+#strings.substring(d.start,0,4)+'년 CB카드 신용등급'}"></h2>
+<table class="grade"><thead><tr><th rowspan="2"></th><th rowspan="2">대금연체</th><th rowspan="2">정산서지연</th><th rowspan="2">신용등급</th><th colspan="2">기본연회비</th><th colspan="3">적용연회비</th></tr><tr><th>상품1</th><th>상품2</th><th>할인</th><th>상품1</th><th>상품2</th></tr></thead>
+<tbody><tr><td th:text="${d.name}"></td><td th:text="${d.paymentCount==null?'미평가':d.paymentCount}"></td><td th:text="${d.missingCount}"></td><td th:text="${#strings.startsWith(d.grade,'UN')?'미평가':d.grade}"></td><td th:text="${#numbers.formatInteger(d.baseOne,1,'COMMA')}"></td><td th:text="${#numbers.formatInteger(d.baseTwo,1,'COMMA')}"></td><td th:text="${d.discount==null?'—':d.discount+'%'}"></td><td th:text="${d.feeOne==null?'—':#numbers.formatInteger(d.feeOne,1,'COMMA')}"></td><td th:text="${d.feeTwo==null?'—':#numbers.formatInteger(d.feeTwo,1,'COMMA')}"></td></tr></tbody></table>
+<h2>1) 서비스 제공 내용</h2>
+<table class="fields"><colgroup><col style="width:17%"/><col/></colgroup><thead><tr><th>항목</th><th>상세내용</th></tr></thead><tbody>
+<tr><th>카드명의</th><td th:text="${d.contents['C12']+'&#10;'+d.contents['C13']}"></td></tr>
+<tr><th>사용한도</th><td th:text="${d.contents['C14']+'&#10;'+d.contents['C15']+'&#10;'+d.contents['C16']+'&#10;'+d.contents['C17']}"></td></tr>
+<tr><th>보증금</th><td th:text="${d.contents['C18']+'&#10;'+d.contents['C19']}"></td></tr>
+<tr><th>CB포인트</th><td th:text="${d.contents['C20']}"></td></tr>
+</tbody></table>
+<h2>2) 계약내용</h2>
+<table class="fields"><colgroup><col style="width:17%"/><col/></colgroup><thead><tr><th colspan="2">계약내용</th></tr></thead><tbody>
+<tr><th>계약기간</th><td th:text="${d.start+' ~ '+d.end}"></td></tr>
+<tr><th>상품선택</th><td>상품1 <span class="checkbox" th:text="${d.product==1?'X':''}"></span>　 상품2 <span class="checkbox" th:text="${d.product==2?'X':''}"></span></td></tr>
+<tr><th>사용명의</th><td><span th:text="${d.contents['issuerOne']}"></span> <span class="checkbox" th:text="${d.issuer==1?'X':''}"></span>　<span th:text="${d.contents['issuerTwo']}"></span> <span class="checkbox" th:text="${d.issuer==2?'X':''}"></span>　<span th:text="${d.contents['issuerThree']}"></span> <span class="checkbox" th:text="${d.issuer==3?'X':''}"></span></td></tr>
+<tr><th>요청한도</th><td th:text="${#numbers.formatInteger(d.monthlyLimit,1,'COMMA')+' CAS'}"></td></tr>
+<tr><th>결제계좌</th><td th:text="${d.accounts+'&#10;'+d.contents['F28']}"></td></tr>
+<tr><th>대금인출일</th><td th:text="${d.contents['C29']}"></td></tr>
+<tr><th>보증금예치</th><td th:text="${d.contents['C30']}"></td></tr>
+<tr><th>연회비납입</th><td th:text="${d.contents['C31']}"></td></tr>
+<tr><th>sms알림신청</th><td>예 <span class="checkbox" th:text="${d.sms?'X':''}"></span>　 아니오 <span class="checkbox" th:text="${!d.sms?'X':''}"></span>　 (휴대폰번호:                         )</td></tr>
+</tbody></table>
+</td><td class="gutter"></td><td class="column">
+<h2>3) 이용약관</h2>
+<table class="fields"><colgroup><col style="width:15%"/><col/></colgroup><tbody>
+<tr><th>계약내용</th><td th:text="${d.contents['N3']}"></td></tr>
+<tr><th>이용대금 연체시</th><td th:text="${d.contents['N15']}"></td></tr>
+<tr><th>기타사항</th><td th:text="${d.contents['N17']}"></td></tr>
+<tr><th>신용등급</th><td th:text="${d.contents['N18']}"></td></tr>
+<tr><th>일시한도 증액</th><td th:text="${d.contents['N19']}"></td></tr>
+<tr><th>중도해지 수수료</th><td th:text="${d.contents['N21']}"></td></tr>
+<tr><th>필수제출 서류</th><td th:text="${d.contents['N23']}"></td></tr>
+</tbody></table>
+<p style="text-align:center;margin-top:5mm" th:text="${d.start}"></p>
+<table class="columns" style="margin-top:8mm"><tr><td class="column"><p th:text="${'서비스이용 사업부: '+d.unit}"></p><p>대리인 :　　　　　　　 (인)</p><p th:text="${'카드실사용자: '+d.name+' (인)'}"></p></td><td class="column"><p th:text="${d.contents['T30']}"></p><p th:text="${'대리인 : '+d.contents['V31']+' (인)'}"></p></td></tr></table>
+</td></tr></table>
+<p th:if="${!#strings.isEmpty(d.special)}" th:text="${d.special}"></p>
+</div>
+</body></html>

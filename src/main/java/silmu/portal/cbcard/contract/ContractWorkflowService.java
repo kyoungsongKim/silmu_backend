@@ -7,6 +7,7 @@ import java.time.*;
 import java.util.*;
 import silmu.portal.auth.CardSession;
 import silmu.portal.cbcard.settlement.SettlementRepository;
+import silmu.portal.cbcard.settlement.risk.RiskService;
 import silmu.portal.common.*;
 import silmu.portal.mail.SettlementMailService;
 import silmu.portal.system.SettingRepository;
@@ -20,17 +21,19 @@ import org.springframework.web.server.ResponseStatusException;
 public class ContractWorkflowService {
     private final ContractWorkflowRepository db;private final SettlementRepository people;private final SettingRepository settings;
     private final ObjectMapper json;private final SecretCrypto crypto;private final PrivateFiles files;private final AuditService audit;
-    private final Clock clock;private final JdbcTemplate jdbc;private final SettlementMailService mail;private final ContractPdfService pdf;
+    private final Clock clock;private final JdbcTemplate jdbc;private final SettlementMailService mail;private final ContractPdfService pdf;private final ContractSheetService sheets;private final RiskService risks;
     public ContractWorkflowService(ContractWorkflowRepository db,SettlementRepository people,SettingRepository settings,ObjectMapper json,
-        SecretCrypto crypto,PrivateFiles files,AuditService audit,Clock clock,JdbcTemplate jdbc,SettlementMailService mail,ContractPdfService pdf){
-        this.db=db;this.people=people;this.settings=settings;this.json=json;this.crypto=crypto;this.files=files;this.audit=audit;this.clock=clock;this.jdbc=jdbc;this.mail=mail;this.pdf=pdf;
+        SecretCrypto crypto,PrivateFiles files,AuditService audit,Clock clock,JdbcTemplate jdbc,SettlementMailService mail,ContractPdfService pdf,ContractSheetService sheets,RiskService risks){
+        this.db=db;this.people=people;this.settings=settings;this.json=json;this.crypto=crypto;this.files=files;this.audit=audit;this.clock=clock;this.jdbc=jdbc;this.mail=mail;this.pdf=pdf;this.sheets=sheets;this.risks=risks;
     }
     public List<ContractTemplate> templates(){return db.templates();}
-    public TemplateForm template(Long id){if(id==null)return new TemplateForm("",null,"","","","");var t=db.get(ContractTemplate.class,id);var texts=read(t.clauses,MapTexts.class);return new TemplateForm(t.name,t.id,texts.ko(),texts.en(),texts.vi(),texts.th());}
+    public TemplateForm template(Long id){if(id==null)return new TemplateForm("",null,"","","","",sheets.write(sheets.defaults()));var t=db.get(ContractTemplate.class,id);var texts=read(t.clauses,MapTexts.class);return new TemplateForm(t.name,t.id,texts.ko(),texts.en(),texts.vi(),texts.th(),t.sheet);}
     public long saveTemplate(TemplateForm form,byte[] seal,long actor,String ip){
+        String sheet=form.sheet()==null||form.sheet().isBlank()?null:sheets.write(sheets.parse(form.sheet()));
+        if(sheet==null&&(form.ko()==null||form.ko().isBlank()))bad("cb.invalid");
         settings.lock("contract.link_valid_days").orElseThrow();var previous=form.baseId()==null?null:db.get(ContractTemplate.class,form.baseId());
         var t=new ContractTemplate();t.name=form.name().trim();t.version=db.nextVersion(t.name);
-        t.clauses=write(new MapTexts(form.ko(),text(form.en()),text(form.vi()),text(form.th())));t.variables=write(List.of("name","unit","email","cards","start","end","limit","scope","special","previousLate","issueDay","dueDay"));
+        t.clauses=write(new MapTexts(form.ko(),text(form.en()),text(form.vi()),text(form.th())));t.sheet=sheet;t.variables=write(List.of("name","unit","email","cards","start","end","limit","scope","special","previousLate","issueDay","dueDay"));
         t.sealPath=seal!=null&&seal.length>0?files.store(ContractImage.png(seal)):previous==null?null:previous.sealPath;
         db.save(t);audit.record(actor,"CREATE","contract_template:"+t.id+":"+t.version,ip);return t.id;
     }
@@ -41,10 +44,12 @@ public class ContractWorkflowService {
     public DraftForm draft(Long id){
         if(id==null)return new DraftForm(null,null,null,List.of(),null,null,0L,"","","","","","");
         var c=get(id);if(!"DRAFT".equals(c.getStatus()))throw new ResponseStatusException(HttpStatus.CONFLICT);var s=snapshot(c);
-        return new DraftForm(c.getId(),c.version,c.templateId,List.of(c.getCardUserId()),c.getContractStart(),c.getContractEnd(),s.monthlyLimit(),s.scope(),s.special(),s.texts().ko(),s.texts().en(),s.texts().vi(),s.texts().th());
+        return new DraftForm(c.getId(),c.version,c.templateId,List.of(c.getCardUserId()),c.getContractStart(),c.getContractEnd(),s.monthlyLimit(),s.scope(),s.special(),s.texts().ko(),s.texts().en(),s.texts().vi(),s.texts().th(),s.sheet()==null?null:s.sheet().product(),s.sheet()==null?null:s.sheet().issuer());
     }
     public List<Long> saveDraft(DraftForm form,long actor,String ip){
         var template=db.get(ContractTemplate.class,form.templateId());var originals=read(template.clauses,MapTexts.class);
+        var sheet=template.sheet==null?null:sheets.parse(template.sheet);int product=form.product()==null?1:form.product();
+        var quotes=sheet==null?List.<ContractSheet.Quote>of():quote(new QuoteForm(form.templateId(),form.userIds(),form.start(),product));
         List<Long> result=new ArrayList<>();var ids=form.userIds().stream().distinct().toList();
         if(form.id()!=null&&ids.size()!=1)bad("cb.invalid");
         for(long id:ids){
@@ -52,14 +57,28 @@ public class ContractWorkflowService {
             var c=form.id()==null?new ContractRecord():db.lock(form.id());
             if(form.id()!=null&&(!"DRAFT".equals(c.getStatus())||!Objects.equals(c.version,form.version())||c.getCardUserId()!=id))throw new ResponseStatusException(HttpStatus.CONFLICT);
             String unit=people.get(Unit.class,user.businessUnitId).name;
-            String cards=String.join(", ",people.query(Card.class,"from CBCard where cardUserId=:user and status='ACTIVE' order by id","user",id).stream().map(card->"**** "+card.cardNoLast4).toList());
+            var activeCards=people.query(Card.class,"from CBCard where cardUserId=:user and status='ACTIVE' order by id","user",id);
+            String cards=String.join(", ",activeCards.stream().map(card->"**** "+card.cardNoLast4).toList());
             long late=jdbc.queryForObject("SELECT COUNT(*) FROM settlement WHERE card_user_id=? AND `year_month` BETWEEN ? AND ? AND is_late=TRUE AND late_waived=FALSE",Long.class,id,(form.start().getYear()-1)+"-01",(form.start().getYear()-1)+"-12");
             Map<String,String> variables=Map.ofEntries(Map.entry("name",user.name),Map.entry("unit",unit),Map.entry("email",user.email),Map.entry("cards",cards),Map.entry("start",form.start().toString()),Map.entry("end",form.end().toString()),Map.entry("limit",form.monthlyLimit().toString()),Map.entry("scope",form.scope()),Map.entry("special",text(form.special())),Map.entry("previousLate",Long.toString(late)),Map.entry("issueDay",setting("settlement.issue_day")),Map.entry("dueDay",setting("settlement.due_day")));
             var texts=new MapTexts(render(choice(form.ko(),originals.ko()),variables),render(choice(form.en(),originals.en()),variables),render(choice(form.vi(),originals.vi()),variables),render(choice(form.th(),originals.th()),variables));
-            var snapshot=new Snapshot(template.name,template.version,user.name,unit,user.email,cards,form.start().toString(),form.end().toString(),form.monthlyLimit(),form.scope(),text(form.special()),late,texts,template.sealPath);
+            ContractSheet.Document document=null;
+            if(sheet!=null){
+                var q=quotes.stream().filter(v->v.userId()==id).findFirst().orElseThrow();
+                String accounts=String.join(", ",activeCards.stream().map(card->card.bankName+" "+card.accountNo).distinct().toList());
+                document=new ContractSheet.Document(sheet.contents(),q.evaluationYear(),q.grade(),q.paymentCount()==null?null:q.paymentCount().longValue(),q.missingCount(),sheet.baseOne(),sheet.baseTwo(),q.discount(),q.feeOne(),q.feeTwo(),product,form.issuer()==null?1:form.issuer(),accounts,user.smsFeeEnabled,user.name,unit,form.start().toString(),form.end().toString(),form.monthlyLimit(),text(form.special()));
+            }
+            var snapshot=new Snapshot(template.name,template.version,user.name,unit,user.email,cards,form.start().toString(),form.end().toString(),form.monthlyLimit(),form.scope(),text(form.special()),late,texts,template.sealPath,document);
             c.draft(template.id,id,write(snapshot),form.start(),form.end(),actor);if(form.id()==null)db.save(c);result.add(c.getId());
             audit.record(actor,"SAVE","contract:"+c.getId(),ip);
         }return result;
+    }
+    @Transactional(readOnly=true)
+    public List<ContractSheet.Quote> quote(QuoteForm form){
+        var template=db.get(ContractTemplate.class,form.templateId());if(template.sheet==null)return List.of();
+        var config=sheets.parse(template.sheet);int year=form.start().getYear()-1;int product=form.product()==null?1:form.product();
+        var rows=risks.rows(year,null,null).stream().collect(java.util.stream.Collectors.toMap(r->r.userId(),r->r));
+        return form.userIds().stream().distinct().map(id->{var risk=rows.get(id);if(risk==null)throw new ResponseStatusException(HttpStatus.NOT_FOUND);return sheets.quote(config,risk,year,product);}).toList();
     }
     public void send(long id,long version,Integer days,long actor,String ip){
         var c=db.lock(id);if(!Objects.equals(c.version,version)||!Set.of("DRAFT","SENT","VIEWED","EXPIRED").contains(c.getStatus()))throw new ResponseStatusException(HttpStatus.CONFLICT);

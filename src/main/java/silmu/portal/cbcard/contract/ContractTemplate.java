@@ -9,5 +9,6 @@ public class ContractTemplate {
     @JdbcTypeCode(SqlTypes.LONGVARCHAR) @Column(columnDefinition="json") String clauses;
     @JdbcTypeCode(SqlTypes.LONGVARCHAR) @Column(columnDefinition="json") String variables;
     String sealPath;
+    @JdbcTypeCode(SqlTypes.LONGVARCHAR) @Column(columnDefinition="json") String sheet;
     public Long getId(){return id;}public String getName(){return name;}public int getVersion(){return version;}
 }

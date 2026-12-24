@@ -1439,6 +1439,30 @@ class PortalIntegrationTest {
         try(var wb=new org.apache.poi.xssf.usermodel.XSSFWorkbook(new java.io.ByteArrayInputStream(export.getResponse().getContentAsByteArray()))){var row=wb.getSheetAt(0).getRow(1);assertThat(row.getCell(0).getStringCellValue()).isEqualTo("2026-10-15");assertThat(row.getCell(1).getNumericCellValue()).isEqualTo(12000);assertThat(row.getCell(2).getStringCellValue()).isEqualTo("TEST-OVERRIDE");}
         mvc.perform(get("/api/portal/users/import-template").header("Authorization",authorization)).andExpect(status().isOk()).andExpect(content().contentType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"));
     }
+    @Test void excelContractUsesPriorYearRiskAndStoresTheSelectedProductFeesAsASnapshot()throws Exception{
+        long user=create("Excel contract","excel-contract@example.invalid","4000000000000294");
+        jdbc.update("UPDATE card_user SET created_at='2025-01-01 00:00:00' WHERE id=?",user);
+        var risks=context.getBean(silmu.portal.cbcard.settlement.risk.RiskService.class);
+        risks.saveCriteria(new silmu.portal.cbcard.settlement.risk.RiskCriteriaForm(risks.criteria().version(),1,1,1,1,0L,3L,6L,9L,15L),actor,"test");
+        risks.saveAssessment(user,2025,new silmu.portal.cbcard.settlement.risk.RiskAssessmentForm(null,0,0,0,"Older year"),actor,"test");
+        risks.saveAssessment(user,2026,new silmu.portal.cbcard.settlement.risk.RiskAssessmentForm(null,2,0,0,"Prior year"),actor,"test");
+        risks.saveAssessment(user,2027,new silmu.portal.cbcard.settlement.risk.RiskAssessmentForm(null,10,0,0,"Contract year"),actor,"test");
+        var fresh=contracts.template(null);assertThat(fresh.sheet()).contains("50,000CAS");
+        long template=contracts.saveTemplate(new ContractForms.TemplateForm("Excel template",null,"","","","",fresh.sheet()),null,actor,"test");
+        mvc.perform(get("/api/portal/contracts/quote").param("templateId",""+template).param("userIds",""+user).param("start","2027-01-01")).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/portal/contracts/quote").param("templateId",""+template).param("userIds",""+user).param("start","2027-01-01").param("product","2").header("Authorization",authorization)).andExpect(status().isOk()).andExpect(jsonPath("$[0].evaluationYear").value(2026)).andExpect(jsonPath("$[0].grade").value("B")).andExpect(jsonPath("$[0].selectedFee").value(480000));
+        long id=contracts.saveDraft(new ContractForms.DraftForm(null,null,template,List.of(user),java.time.LocalDate.of(2027,1,1),java.time.LocalDate.of(2027,12,31),3000000L,"Business only","Special",null,null,null,null,2,3),actor,"test").getFirst();
+        db.flush();var original=contracts.snapshot(contracts.get(id));assertThat(original.sheet().evaluationYear()).isEqualTo(2026);assertThat(original.sheet().grade()).isEqualTo("B");assertThat(original.sheet().feeTwo()).isEqualTo(480000L);assertThat(original.sheet().product()).isEqualTo(2);assertThat(original.sheet().issuer()).isEqualTo(3);
+        assertThat(original.sheet().accounts()).contains("Test Bank");assertThat(contracts.draft(id).product()).isEqualTo(2);
+        var input=risks.assessment(user,2026);risks.saveAssessment(user,2026,new silmu.portal.cbcard.settlement.risk.RiskAssessmentForm(input.version(),5,0,0,"Updated"),actor,"test");
+        var latest=contracts.template(template);long next=contracts.saveTemplate(latest,null,actor,"test");assertThat(next).isNotEqualTo(template);
+        assertThat(contracts.snapshot(contracts.get(id)).sheet()).isEqualTo(original.sheet());
+        assertThat(contracts.quote(new ContractForms.QuoteForm(next,List.of(user),java.time.LocalDate.of(2027,1,1),2)).getFirst().grade()).isEqualTo("C");
+        // F is handled by staff intake; no additional application-level send restriction.
+        risks.saveAssessment(user,2026,new silmu.portal.cbcard.settlement.risk.RiskAssessmentForm(risks.assessment(user,2026).version(),20,0,0,"Staff handles intake"),actor,"test");
+        long excluded=contracts.saveDraft(new ContractForms.DraftForm(null,null,template,List.of(user),java.time.LocalDate.of(2027,1,1),java.time.LocalDate.of(2027,12,31),1000L,"Business","",null,null,null,null,1,1),actor,"test").getFirst();db.flush();
+        assertThat(contracts.snapshot(contracts.get(excluded)).sheet().grade()).isEqualTo("F");contracts.send(excluded,contracts.get(excluded).getVersion(),null,actor,"test");assertThat(contracts.get(excluded).getStatus()).isEqualTo("SENT");
+    }
     @Test void scopedContractReadProofSignAndPdfUsePublicJwtWithoutExposingAdminIdentity()throws Exception{
         long user=create("Contract User","contract-flow@example.invalid","4000000000000220");db.get(SettlementEntities.Member.class,user).pinChangeRequired=false;
         long template=contracts.saveTemplate(new ContractForms.TemplateForm("Test contract",null,"테스트 {{name}}\n\n기간 {{start}} ~ {{end}}","Reference for {{name}}","",""),null,actor,"127.0.0.1");
