@@ -15,7 +15,7 @@ import org.thymeleaf.templateresolver.ClassLoaderTemplateResolver;
 import silmu.portal.common.PrivateFiles;
 
 class ContractSheetTest {
-    final ContractSheetService service=new ContractSheetService(new ObjectMapper(),Validation.buildDefaultValidatorFactory().getValidator());
+    final ContractSheetService service=new ContractSheetService(new ObjectMapper().findAndRegisterModules(),Validation.buildDefaultValidatorFactory().getValidator());
     @Test void workbookDefaultsRetainAllFieldsAndGradeProductFees(){
         var config=service.parse(service.write(service.defaults()));
         assertThat(config.contents()).hasSize(25).containsKey("N3");
@@ -43,6 +43,7 @@ class ContractSheetTest {
         var resolver=new ClassLoaderTemplateResolver();resolver.setPrefix("templates/");resolver.setSuffix(".html");resolver.setCharacterEncoding("UTF-8");resolver.setTemplateMode("HTML");
         var engine=new SpringTemplateEngine();engine.setTemplateResolver(resolver);
         var config=service.defaults();var d=new ContractSheet.Document(config.contents(),2025,"B",2L,0,config.baseOne(),config.baseTwo(),20,960000L,480000L,2,1,"TEST-ACCOUNT",true,"테스트 사용자","테스트 사업부","2026-01-01","2026-12-31",3000000L,"");
+        d=d.choices(new ContractForms.Choices(0L,"test",2,1,3000000L,true,"010-1234-5678"));
         var snapshot=new ContractForms.Snapshot("CB카드 계약",1,d.name(),d.unit(),"test@example.invalid","**** 1234",d.start(),d.end(),d.monthlyLimit(),"Business","",0,new ContractForms.MapTexts("","","",""),null,d);
         var signature=new ContractSignature();signature.contractId=1L;signature.typedName=d.name();signature.signedAt=LocalDateTime.of(2026,1,1,9,0);signature.ip="127.0.0.1";signature.userAgent="Test";signature.docHash="a".repeat(64);
         byte[] bytes=new ContractPdfService(engine,mock(PrivateFiles.class)).create(snapshot,signature);
@@ -53,6 +54,10 @@ class ContractSheetTest {
             assertThat(text).contains("서비스제공내용","계약내용","이용약관","960,000","480,000","TEST-ACCOUNT","테스트사용자","필수제출서류");
             assertThat(text).doesNotContain("@page");
             assertThat(pdf.getNumberOfPages()).isEqualTo(2);
+            var first=new PDFTextStripper();first.setStartPage(1);first.setEndPage(1);
+            assertThat(first.getText(pdf).replaceAll("\\s+","")).contains("서비스제공내용","010-1234-5678").doesNotContain("필수제출서류");
+            var second=new PDFTextStripper();second.setStartPage(2);second.setEndPage(2);
+            assertThat(second.getText(pdf).replaceAll("\\s+","")).contains("이용약관","필수제출서류",signature.docHash);
         }
     }
 }

@@ -1,6 +1,6 @@
 <html xmlns:th="http://www.thymeleaf.org"><body>
 <div th:fragment="sheet(d)" class="contract-sheet">
-<table class="columns"><tr><td class="column">
+<div class="page-one">
 <h1>CB카드 서비스 계약서<br/>(CAS BANK 한국점)</h1>
 <h2 th:text="${'0) '+#strings.substring(d.start,0,4)+'년 CB카드 신용등급'}"></h2>
 <table class="grade"><thead><tr><th rowspan="2"></th><th rowspan="2">대금연체</th><th rowspan="2">정산서지연</th><th rowspan="2">신용등급</th><th colspan="2">기본연회비</th><th colspan="3">적용연회비</th></tr><tr><th>상품1</th><th>상품2</th><th>할인</th><th>상품1</th><th>상품2</th></tr></thead>
@@ -22,9 +22,9 @@
 <tr><th>대금인출일</th><td th:text="${d.contents['C29']}"></td></tr>
 <tr><th>보증금예치</th><td th:text="${d.contents['C30']}"></td></tr>
 <tr><th>연회비납입</th><td th:text="${d.contents['C31']}"></td></tr>
-<tr><th>sms알림신청</th><td>예 <span class="checkbox" th:text="${d.sms?'X':''}"></span>　 아니오 <span class="checkbox" th:text="${!d.sms?'X':''}"></span>　 (휴대폰번호:                         )</td></tr>
+<tr><th>sms알림신청</th><td>예 <span class="checkbox" th:text="${d.sms?'X':''}"></span>　 아니오 <span class="checkbox" th:text="${!d.sms?'X':''}"></span>　 (휴대폰번호: <span th:text="${d.phone}"></span>)</td></tr>
 </tbody></table>
-</td><td class="gutter"></td><td class="column">
+</div><div class="page-two">
 <h2>3) 이용약관</h2>
 <table class="fields"><colgroup><col style="width:15%"/><col/></colgroup><tbody>
 <tr><th>계약내용</th><td th:text="${d.contents['N3']}"></td></tr>
@@ -37,7 +37,8 @@
 </tbody></table>
 <p style="text-align:center;margin-top:5mm" th:text="${d.start}"></p>
 <table class="columns" style="margin-top:8mm"><tr><td class="column"><p th:text="${'서비스이용 사업부: '+d.unit}"></p><p>대리인 :　　　　　　　 (인)</p><p th:text="${'카드실사용자: '+d.name+' (인)'}"></p></td><td class="column"><p th:text="${d.contents['T30']}"></p><p th:text="${'대리인 : '+d.contents['V31']+' (인)'}"></p></td></tr></table>
-</td></tr></table>
 <p th:if="${!#strings.isEmpty(d.special)}" th:text="${d.special}"></p>
+<div th:replace="~{contract/proof :: proof}"></div>
+</div>
 </div>
 </body></html>

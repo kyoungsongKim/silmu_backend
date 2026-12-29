@@ -65,5 +65,11 @@
                      "two":  null
                  }
              ],
-    "baseOne":  1200000
+    "baseOne":  1200000,
+    "defaults":  {
+                     "scope":  "사업 목적에 따른 CB카드 사용",
+                     "end":  "2027-12-31",
+                     "special":  "",
+                     "start":  "2027-01-01"
+                 }
 }

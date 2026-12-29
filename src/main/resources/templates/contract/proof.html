@@ -1,0 +1,3 @@
+<html xmlns:th="http://www.thymeleaf.org"><body>
+<div th:fragment="proof" class="proof"><h2 th:text="#{cw.signatureRecord}"></h2><p th:text="${'#'+contractId+' · '+typedName}"></p><img th:if="${signatureImage!=null}" th:src="${signatureImage}"/><img th:if="${sealImage!=null}" th:src="${sealImage}"/><p th:text="${signedAt+' KST · '+ip}"></p><p th:text="${agent}"></p><p class="hash" th:text="${documentHash}"></p></div>
+</body></html>

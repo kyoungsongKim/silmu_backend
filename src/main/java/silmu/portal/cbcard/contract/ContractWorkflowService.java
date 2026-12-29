@@ -47,9 +47,12 @@ public class ContractWorkflowService {
         return new DraftForm(c.getId(),c.version,c.templateId,List.of(c.getCardUserId()),c.getContractStart(),c.getContractEnd(),s.monthlyLimit(),s.scope(),s.special(),s.texts().ko(),s.texts().en(),s.texts().vi(),s.texts().th(),s.sheet()==null?null:s.sheet().product(),s.sheet()==null?null:s.sheet().issuer());
     }
     public List<Long> saveDraft(DraftForm form,long actor,String ip){
+        return saveDraft(form,actor,ip,false);
+    }
+    private List<Long> saveDraft(DraftForm form,long actor,String ip,boolean recipientInput){
         var template=db.get(ContractTemplate.class,form.templateId());var originals=read(template.clauses,MapTexts.class);
-        var sheet=template.sheet==null?null:sheets.parse(template.sheet);int product=form.product()==null?1:form.product();
-        var quotes=sheet==null?List.<ContractSheet.Quote>of():quote(new QuoteForm(form.templateId(),form.userIds(),form.start(),product));
+        var sheet=template.sheet==null?null:sheets.parse(template.sheet);int product=form.product()==null?(recipientInput?0:1):form.product();
+        var quotes=sheet==null?List.<ContractSheet.Quote>of():quote(new QuoteForm(form.templateId(),form.userIds(),form.start(),product==0?1:product));
         List<Long> result=new ArrayList<>();var ids=form.userIds().stream().distinct().toList();
         if(form.id()!=null&&ids.size()!=1)bad("cb.invalid");
         for(long id:ids){
@@ -66,12 +69,28 @@ public class ContractWorkflowService {
             if(sheet!=null){
                 var q=quotes.stream().filter(v->v.userId()==id).findFirst().orElseThrow();
                 String accounts=String.join(", ",activeCards.stream().map(card->card.bankName+" "+card.accountNo).distinct().toList());
-                document=new ContractSheet.Document(sheet.contents(),q.evaluationYear(),q.grade(),q.paymentCount()==null?null:q.paymentCount().longValue(),q.missingCount(),sheet.baseOne(),sheet.baseTwo(),q.discount(),q.feeOne(),q.feeTwo(),product,form.issuer()==null?1:form.issuer(),accounts,user.smsFeeEnabled,user.name,unit,form.start().toString(),form.end().toString(),form.monthlyLimit(),text(form.special()));
+                document=new ContractSheet.Document(sheet.contents(),q.evaluationYear(),q.grade(),q.paymentCount()==null?null:q.paymentCount().longValue(),q.missingCount(),sheet.baseOne(),sheet.baseTwo(),q.discount(),q.feeOne(),q.feeTwo(),product,form.issuer()==null?(recipientInput?0:1):form.issuer(),accounts,recipientInput?false:user.smsFeeEnabled,user.name,unit,form.start().toString(),form.end().toString(),form.monthlyLimit(),text(form.special()),"",recipientInput?false:null);
             }
             var snapshot=new Snapshot(template.name,template.version,user.name,unit,user.email,cards,form.start().toString(),form.end().toString(),form.monthlyLimit(),form.scope(),text(form.special()),late,texts,template.sealPath,document);
             c.draft(template.id,id,write(snapshot),form.start(),form.end(),actor);if(form.id()==null)db.save(c);result.add(c.getId());
             audit.record(actor,"SAVE","contract:"+c.getId(),ip);
         }return result;
+    }
+    public List<Long> fromTemplate(FromTemplate form,long actor,String ip){
+        var template=db.get(ContractTemplate.class,form.templateId());
+        var config=template.sheet==null?null:sheets.parse(template.sheet);
+        if(config==null||config.defaults()==null)bad("cs.defaultsRequired");
+        var defaults=config.defaults();
+        return saveDraft(new DraftForm(form.id(),form.version(),form.templateId(),form.userIds(),defaults.start(),defaults.end(),0L,defaults.scope(),defaults.special(),null,null,null,null),actor,ip,true);
+    }
+    public void choices(CardSession access,Choices form,String ip){
+        var c=accessible(access);
+        if(!Set.of("SENT","VIEWED").contains(c.getStatus()))throw new ResponseStatusException(HttpStatus.CONFLICT);
+        if(!Objects.equals(c.version,form.version())||!hash(c).equals(form.documentHash()))throw new ResponseStatusException(HttpStatus.CONFLICT,"cs.documentChanged");
+        var old=snapshot(c);if(old.sheet()==null)bad("cs.invalid");
+        var updated=new Snapshot(old.title(),old.templateVersion(),old.name(),old.unit(),old.email(),old.cards(),old.start(),old.end(),form.monthlyLimit(),old.scope(),old.special(),old.previousLate(),old.texts(),old.sealPath(),old.sheet().choices(form));
+        c.contentSnapshot=write(updated);db.flush();
+        audit.event("CARD_USER",access.userId(),"CONTRACT_CHOICES","contract:"+c.getId()+":"+hash(c),ip);
     }
     @Transactional(readOnly=true)
     public List<ContractSheet.Quote> quote(QuoteForm form){
@@ -96,11 +115,12 @@ public class ContractWorkflowService {
         if(c.getCardUserId()!=access.userId()||!Objects.equals(c.tokenHash,access.tokenHash())||user.authVersion!=access.authVersion()||!"ACTIVE".equals(user.status)||!Set.of("SENT","VIEWED","SIGNED").contains(c.getStatus())||c.getExpiresAt()==null||!c.getExpiresAt().isAfter(LocalDateTime.now(clock)))throw new ResponseStatusException(HttpStatus.FORBIDDEN);
         return c;
     }
-    public ContractRecord view(CardSession access,String ip){var c=accessible(access);c.viewed();audit.event("CARD_USER",access.userId(),"VIEW","contract:"+c.getId(),ip);return c;}
+    public ContractRecord view(CardSession access,String ip){var c=accessible(access);c.viewed();db.flush();audit.event("CARD_USER",access.userId(),"VIEW","contract:"+c.getId(),ip);return c;}
     public void sign(CardSession access,SignForm form,boolean readConfirmed,String ip,String userAgent){
         var c=accessible(access);if("SIGNED".equals(c.getStatus()))throw new ResponseStatusException(HttpStatus.CONFLICT);
         if(!readConfirmed||!form.consent()||!hash(c).equals(form.documentHash()))bad("cw.readRequired");
         var s=snapshot(c);String typed=text(form.typedName()).trim();String image=null;
+        if(s.sheet()!=null&&Boolean.FALSE.equals(s.sheet().choicesConfirmed()))bad("cs.choicesRequired");
         if(!typed.isEmpty()&&!typed.equals(s.name()))bad("cw.nameMismatch");
         if(form.signatureData()!=null&&!form.signatureData().isBlank())image=files.store(ContractImage.data(form.signatureData()));
         if(typed.isEmpty()&&image==null)bad("cw.invalidSignature");

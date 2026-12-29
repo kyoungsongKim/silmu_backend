@@ -18,6 +18,13 @@ public final class ContractForms {
         @AssertTrue public boolean isPeriodOrdered(){return start==null||end==null||!end.isBefore(start);}
     }
     public record SignForm(@NotBlank String documentHash,@AssertTrue boolean consent,@Size(max=100)String typedName,@Size(max=300000)String signatureData){}
+    public record FromTemplate(@NotNull Long templateId,@NotEmpty @Size(max=100)List<@NotNull @Min(1)Long> userIds,Long id,Long version){}
+    public record Choices(@NotNull @Min(0)Long version,@NotBlank String documentHash,
+        @NotNull @Min(1) @Max(2)Integer product,@NotNull @Min(1) @Max(3)Integer issuer,
+        @NotNull @Min(1) @Max(1000000000000L)Long monthlyLimit,@NotNull Boolean sms,
+        @NotNull @Size(max=30) @Pattern(regexp="^$|\\+?[0-9][0-9() -]{6,29}")String phone){
+        @AssertTrue public boolean isPhoneProvided(){return !Boolean.TRUE.equals(sms)||(phone!=null&&!phone.isBlank());}
+    }
     public record QuoteForm(@NotNull Long templateId,@NotEmpty @Size(max=100)List<@NotNull @Min(1)Long> userIds,
         @NotNull LocalDate start,@Min(1) @Max(2)Integer product){}
     public record Snapshot(String title,int templateVersion,String name,String unit,String email,String cards,
