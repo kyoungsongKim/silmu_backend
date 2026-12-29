@@ -1439,6 +1439,23 @@ class PortalIntegrationTest {
         try(var wb=new org.apache.poi.xssf.usermodel.XSSFWorkbook(new java.io.ByteArrayInputStream(export.getResponse().getContentAsByteArray()))){var row=wb.getSheetAt(0).getRow(1);assertThat(row.getCell(0).getStringCellValue()).isEqualTo("2026-10-15");assertThat(row.getCell(1).getNumericCellValue()).isEqualTo(12000);assertThat(row.getCell(2).getStringCellValue()).isEqualTo("TEST-OVERRIDE");}
         mvc.perform(get("/api/portal/users/import-template").header("Authorization",authorization)).andExpect(status().isOk()).andExpect(content().contentType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"));
     }
+    @Test void migratedOccurrencePolicyGradesAllBoundariesAndFeedsBasicInformationAndNewContracts()throws Exception{
+        var risks=context.getBean(silmu.portal.cbcard.settlement.risk.RiskService.class);var policy=risks.criteria();
+        assertThat(risks.configured()).isTrue();assertThat(policy.missingWeight()).isEqualTo(1);assertThat(policy.paymentWeight()).isEqualTo(1);assertThat(policy.evidenceWeight()).isEqualTo(1);assertThat(policy.personalWeight()).isEqualTo(1);
+        assertThat(List.of(policy.aMax(),policy.bMax(),policy.cMax(),policy.dMax(),policy.eMax())).containsExactly(1L,3L,5L,7L,9L);
+        long user=create("Occurrence grades","occurrence-grades@example.invalid","4000000000000297");
+        int year=java.time.Year.now(context.getBean(java.time.Clock.class)).getValue();
+        var zero=risks.rows(year,null,null).stream().filter(r->r.userId()==user).findFirst().orElseThrow();assertThat(zero.score()).isZero();assertThat(zero.grade()).isEqualTo("A");
+        assertThat(master.members(null,null,"ACTIVE").stream().filter(r->r.id()==user).findFirst().orElseThrow().grade()).isEqualTo("A");
+        long template=contracts.saveTemplate(new ContractForms.TemplateForm("Corrected grade",null,"","","","",contracts.template(null).sheet()),null,actor,"test");
+        var quote=contracts.quote(new ContractForms.QuoteForm(template,List.of(user),java.time.LocalDate.of(year+1,1,1),1)).getFirst();assertThat(quote.grade()).isEqualTo("A");assertThat(quote.feeOne()).isEqualTo(840000L);
+        for(int count=0;count<=11;count++){
+            var input=risks.assessment(user,year);risks.saveAssessment(user,year,new silmu.portal.cbcard.settlement.risk.RiskAssessmentForm(input.version(),count,0,0,"Boundary"),actor,"test");
+            var row=risks.rows(year,null,null).stream().filter(r->r.userId()==user).findFirst().orElseThrow();
+            assertThat(row.score()).isEqualTo((long)count);assertThat(row.grade()).isEqualTo(String.valueOf((char)('A'+Math.min(count/2,5))));
+        }
+        mvc.perform(get("/api/portal/risks").param("year",""+year).param("grade","F").header("Authorization",authorization)).andExpect(status().isOk()).andExpect(jsonPath("$.rows[?(@.userId == "+user+")].grade").value(org.hamcrest.Matchers.hasItem("F")));
+    }
     @Test void excelContractUsesPriorYearRiskAndStoresTheSelectedProductFeesAsASnapshot()throws Exception{
         long user=create("Excel contract","excel-contract@example.invalid","4000000000000294");
         jdbc.update("UPDATE card_user SET created_at='2025-01-01 00:00:00' WHERE id=?",user);

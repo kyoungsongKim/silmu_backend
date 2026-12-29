@@ -54,18 +54,19 @@ public class RiskService {
         for (var user : users.candidates(year + "-01", year + "-12", LocalDateTime.now(clock))) {
             if (unit != null && !unit.equals(user.getBusinessUnitId())) continue;
             var input = inputs.get(user.getId());
+            int payment = input == null ? 0 : input.getPaymentCount();
+            int evidence = input == null ? 0 : input.getEvidenceCount();
+            int personal = input == null ? 0 : input.getPersonalCount();
             Long score = null;
-            String actualGrade = rule.configured() ? "UNASSESSED" : "UNCONFIGURED";
-            if (rule.configured() && input != null) {
+            String actualGrade = "UNCONFIGURED";
+            if (rule.configured()) {
                 score = RiskCalculator.score(rule.form(), user.getMissingCount(),
-                        input.getPaymentCount(), input.getEvidenceCount(), input.getPersonalCount());
+                        payment, evidence, personal);
                 actualGrade = RiskCalculator.grade(rule.form(), score);
             }
-            if (user.getCreatedAt() != null && user.getCreatedAt().getYear() == year) actualGrade = "F";
             if (grade != null && !grade.isBlank() && !grade.equals(actualGrade)) continue;
             rows.add(new RiskRow(user.getId(), user.getName(), user.getBusinessUnitId(), user.getBusinessUnitName(),
-                    user.getMissingCount(), input == null ? null : input.getPaymentCount(),
-                    input == null ? null : input.getEvidenceCount(), input == null ? null : input.getPersonalCount(),
+                    user.getMissingCount(), payment, evidence, personal,
                     score, actualGrade));
         }
         rows.sort(Comparator.comparing(RiskRow::score, Comparator.nullsLast(Comparator.reverseOrder()))

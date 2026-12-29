@@ -9,6 +9,13 @@ import org.junit.jupiter.params.provider.CsvSource;
 
 class RiskCalculatorTest {
     private final RiskCriteriaForm rule = new RiskCriteriaForm(0L, 10, 20, 30, 40, 0L, 20L, 40L, 60L, 100L);
+    @ParameterizedTest
+    @CsvSource({"0,A","1,A","2,B","3,B","4,C","5,C","6,D","7,D","8,E","9,E","10,F","11,F","100,F"})
+    void requestedPolicyCountsEachOccurrenceOnce(long count,String grade){
+        var occurrences=new RiskCriteriaForm(0L,1,1,1,1,1L,3L,5L,7L,9L);
+        long total=RiskCalculator.score(occurrences,count,0,0,0);
+        assertThat(total).isEqualTo(count);assertThat(RiskCalculator.grade(occurrences,total)).isEqualTo(grade);
+    }
 
     @ParameterizedTest
     @CsvSource({"0,A", "1,B", "20,B", "21,C", "40,C", "41,D", "60,D", "61,E", "100,E", "101,F"})

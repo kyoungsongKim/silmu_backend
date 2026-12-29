@@ -46,7 +46,9 @@ add these settings to its backend environment file before deploying this version
 - `/api/portal/statements/*`: previous-month issuance, submissions, attachments,
   approval, waivers, mail history, configured accounting-workbook downloads.
 - `/api/portal/spending`, `/risks/*`: annual/monthly totals, monthly incidents,
-  unknown-month legacy counts, configurable A–F thresholds; first-year grade F.
+  unknown-month legacy counts, configurable A–F thresholds. The current policy counts
+  each occurrence once: A 0–1, B 2–3, C 4–5, D 6–7, E 8–9, F 10+. Registration year
+  does not override the grade, and absent manual incident records contribute zero.
 - `/api/portal/contracts/*`: versioned multilingual templates, seals, drafts,
   signed snapshots and annual history PDFs.
 - `/api/portal/management/*`, settings and export-template routes: effective page
