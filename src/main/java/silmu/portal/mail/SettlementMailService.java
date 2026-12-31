@@ -139,7 +139,7 @@ public class SettlementMailService {
         Object id=job.get("settlement_id");String table="settlement";
         if(id==null){id=job.get("contract_id");table="contract";}
         if(id==null)return "UPLOAD_MISSING".equals(job.get("type"));
-        return jdbc.query("SELECT u.status FROM "+table+" s JOIN card_user u ON u.id=s.card_user_id WHERE s.id=?",
+        return jdbc.query("SELECT u.status FROM "+table+" s JOIN card_user u ON u.id=s.card_user_id WHERE s.id=?"+("contract".equals(table)?" AND s.deleted=FALSE":""),
             (r,n)->r.getString(1),id).stream().anyMatch("ACTIVE"::equals);
     }
     private String errorCode(Exception ex) {

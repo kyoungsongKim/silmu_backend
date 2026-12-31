@@ -39,6 +39,16 @@ public class ContractWorkflowService {
         db.save(t);audit.record(actor,"CREATE","contract_template:"+t.id+":"+t.version,ip);return t.id;
     }
     public ContractRecord get(long id){return db.get(ContractRecord.class,id);}
+    public void deleteTemplate(long id,long version,long actor,String ip){
+        var t=db.lockTemplate(id);if(t.version!=version)throw new ResponseStatusException(HttpStatus.CONFLICT);
+        t.deleted=true;audit.record(actor,"DELETE","contract_template:"+id,ip);
+    }
+    public void delete(long id,long version,long actor,String ip){
+        var c=db.lock(id);if(!Objects.equals(c.version,version))throw new ResponseStatusException(HttpStatus.CONFLICT);
+        c.deleted=true;
+        jdbc.update("UPDATE mail_log SET status='FAILED',retry_count=3,error='CONTRACT_DELETED',error_code='CONTRACT_DELETED' WHERE contract_id=? AND status IN ('PENDING','FAILED')",id);
+        audit.record(actor,"DELETE","contract:"+id,ip);
+    }
     public Snapshot snapshot(ContractRecord c){var s=read(c.contentSnapshot,Snapshot.class);if(s.texts()==null||s.texts().ko()==null)throw new ResponseStatusException(HttpStatus.NOT_FOUND);return s;}
     public String seal(Snapshot s){return s.sealPath()==null?null:"data:image/png;base64,"+Base64.getEncoder().encodeToString(files.read(s.sealPath()));}
     public String hash(ContractRecord c){return SecretCrypto.digest(c.contentSnapshot);}

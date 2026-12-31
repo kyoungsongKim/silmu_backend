@@ -15,6 +15,7 @@ public class ContractRecord {
     Long createdBy;
     String rejectionReason;
     @Version Long version;
+    boolean deleted;
     private Long cardUserId;
     private String status;
     private LocalDate contractStart;
@@ -24,6 +25,7 @@ public class ContractRecord {
     private LocalDateTime expiresAt;
     protected ContractRecord() {}
     public Long getId(){return id;}
+    public boolean isDeleted(){return deleted;}
     public Long getCardUserId(){return cardUserId;}
     public String getStatus(){return status;}
     public LocalDate getContractStart(){return contractStart;}

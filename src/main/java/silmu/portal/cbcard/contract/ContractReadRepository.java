@@ -12,11 +12,12 @@ public interface ContractReadRepository extends JpaRepository<ContractRecord,Lon
                CAST(JSON_UNQUOTE(JSON_EXTRACT(c.content_snapshot,'$.previousLate')) AS SIGNED) AS previousLate
         FROM contract c JOIN card_user u ON u.id=c.card_user_id
         JOIN business_unit b ON b.id=u.business_unit_id
+        WHERE c.deleted=FALSE
         ORDER BY c.contract_start DESC,c.id DESC
         """,nativeQuery=true)
     List<ContractListRow> listRows();
 
-    List<ContractRecord> findByCardUserIdAndStatusOrderByContractStartDescIdDesc(long userId,String status);
+    List<ContractRecord> findByCardUserIdAndStatusAndDeletedFalseOrderByContractStartDescIdDesc(long userId,String status);
     boolean existsByCardUserId(long userId);
 
     @Query(value="SELECT pdf_path FROM signature WHERE contract_id=:id",nativeQuery=true)

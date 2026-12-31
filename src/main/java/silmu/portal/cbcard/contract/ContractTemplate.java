@@ -6,6 +6,7 @@ import org.hibernate.type.SqlTypes;
 public class ContractTemplate {
     @Id @GeneratedValue(strategy=GenerationType.IDENTITY) Long id;
     String name;int version;
+    boolean deleted;
     @JdbcTypeCode(SqlTypes.LONGVARCHAR) @Column(columnDefinition="json") String clauses;
     @JdbcTypeCode(SqlTypes.LONGVARCHAR) @Column(columnDefinition="json") String variables;
     String sealPath;

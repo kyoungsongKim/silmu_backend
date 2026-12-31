@@ -117,7 +117,7 @@ class AuthIntegrationTest {
                 .andExpect(jsonPath("$.status").value("UP"))
                 .andExpect(jsonPath("$.components").doesNotExist());
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM flyway_schema_history WHERE success=true", Integer.class))
-                .isEqualTo(49);
+                .isEqualTo(50);
     }
 
     record Credentials(String userId, String password) {}

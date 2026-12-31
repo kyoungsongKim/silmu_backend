@@ -1480,6 +1480,55 @@ class PortalIntegrationTest {
         long excluded=contracts.saveDraft(new ContractForms.DraftForm(null,null,template,List.of(user),java.time.LocalDate.of(2027,1,1),java.time.LocalDate.of(2027,12,31),1000L,"Business","",null,null,null,null,1,1),actor,"test").getFirst();db.flush();
         assertThat(contracts.snapshot(contracts.get(excluded)).sheet().grade()).isEqualTo("F");contracts.send(excluded,contracts.get(excluded).getVersion(),null,actor,"test");assertThat(contracts.get(excluded).getStatus()).isEqualTo("SENT");
     }
+    @Test void deletingATemplateRemovesChoicesWithoutChangingExistingContracts()throws Exception{
+        long user=create("Template deletion","template-deletion@example.invalid","4000000000000311");
+        long template=contracts.saveTemplate(new ContractForms.TemplateForm("Deletable template",null,"Contract {{name}}","","",""),contractSeal(),actor,"test");
+        long id=contracts.saveDraft(new ContractForms.DraftForm(null,null,template,List.of(user),java.time.LocalDate.of(2027,1,1),java.time.LocalDate.of(2027,12,31),1000L,"Business","",null,null,null,null),actor,"test").getFirst();db.flush();
+        String snapshot=contracts.get(id).getContentSnapshot();String url="/api/portal/contracts/templates/"+template;
+        mvc.perform(delete(url).param("version","1")).andExpect(status().isUnauthorized());
+        mvc.perform(delete(url).param("version","0").header("Authorization",authorization)).andExpect(status().isConflict());
+        mvc.perform(delete(url).header("Authorization",authorization)).andExpect(status().isBadRequest());
+        mvc.perform(delete(url).param("version","1").header("Authorization",authorization)).andExpect(status().isOk());db.flush();
+        assertThat(contracts.templates()).extracting(ContractTemplate::getId).doesNotContain(template);
+        mvc.perform(get("/api/portal/contracts/template-options").header("Authorization",authorization)).andExpect(status().isOk()).andExpect(jsonPath("$[?(@.id == "+template+")]").isEmpty());
+        mvc.perform(get("/api/portal/contracts/templates/form").param("id",""+template).header("Authorization",authorization)).andExpect(status().isNotFound());
+        mvc.perform(post("/api/portal/contracts/from-template").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("templateId",template,"userIds",List.of(user))))).andExpect(status().isNotFound());
+        assertThat(contracts.get(id).getContentSnapshot()).isEqualTo(snapshot);
+        mvc.perform(get("/api/portal/contracts/"+id).header("Authorization",authorization)).andExpect(status().isOk());
+        long next=contracts.saveTemplate(new ContractForms.TemplateForm("Deletable template",null,"Replacement","","",""),contractSeal(),actor,"test");assertThat(contracts.template(next).baseId()).isEqualTo(next);assertThat(contracts.templates().stream().filter(t->t.getId()==next).findFirst().orElseThrow().getVersion()).isEqualTo(2);
+        jdbc.update("UPDATE admin_user SET role_group_id=(SELECT id FROM role_group WHERE code='VIEWER') WHERE id=?",actor);em.clear();
+        mvc.perform(delete("/api/portal/contracts/templates/"+next).param("version","2").header("Authorization",authorization)).andExpect(status().isForbidden());
+    }
+    @Test void deletingContractsHidesAllStatesRevokesLinksAndPreservesSignedFiles()throws Exception{
+        long user=create("Contract deletion","contract-deletion@example.invalid","4000000000000312");
+        long template=contracts.saveTemplate(new ContractForms.TemplateForm("Delete flow",null,"Contract {{name}}","","",""),contractSeal(),actor,"test");
+        for(String state:List.of("DRAFT","SENT","SIGNED")){
+            long id=contracts.saveDraft(new ContractForms.DraftForm(null,null,template,List.of(user),java.time.LocalDate.of(2027,1,1),java.time.LocalDate.of(2027,12,31),1000L,"Business","",null,null,null,null),actor,"test").getFirst();db.flush();String token=null,owner=null,path=null;byte[] original=null;
+            if(!state.equals("DRAFT")){
+                contracts.send(id,contracts.get(id).getVersion(),null,actor,"test");token=crypto.decryptText(jdbc.queryForObject("SELECT token_enc FROM contract WHERE id=?",byte[].class,id));owner=cardHeader(postJson("/api/card/link",Map.of("linkToken",token),"").path("accessToken").asText());
+                if(state.equals("SIGNED")){
+                    var c=contracts.get(id);contracts.sign(new CardSession(user,0,db.get(SettlementEntities.Member.class,user).authVersion,c.getTokenHash(),id,false),new ContractForms.SignForm(contracts.hash(c),true,"Contract deletion",null),true,"test","Test");db.flush();contracts.sendComplete(id,contracts.get(id).getVersion(),actor,"test");
+                    path=jdbc.queryForObject("SELECT pdf_path FROM signature WHERE contract_id=?",String.class,id);original=contracts.adminPdf(id,actor,"test");
+                }
+            }
+            String url="/api/portal/contracts/"+id;long version=contracts.get(id).getVersion();
+            mvc.perform(delete(url).param("version",""+version)).andExpect(status().isUnauthorized());
+            mvc.perform(delete(url).param("version","-1").header("Authorization",authorization)).andExpect(status().isConflict());
+            mvc.perform(delete(url).param("version",""+version).header("Authorization",authorization)).andExpect(status().isOk());db.flush();
+            mvc.perform(get(url).header("Authorization",authorization)).andExpect(status().isNotFound());
+            mvc.perform(get("/api/portal/contracts").header("Authorization",authorization)).andExpect(status().isOk()).andExpect(jsonPath("$[?(@.id == "+id+")]").isEmpty());
+            assertThat(contracts.history(user)).extracting(ContractRecord::getId).doesNotContain(id);
+            assertThat(jdbc.queryForObject("SELECT deleted FROM contract WHERE id=?",Boolean.class,id)).isTrue();
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_log WHERE contract_id=? AND (status='PENDING' OR (status='FAILED' AND retry_count<3))",Integer.class,id)).isZero();
+            mvc.perform(post(url+"/send-complete").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("version",version)))).andExpect(status().isNotFound());
+            if(token!=null){mvc.perform(post("/api/card/link").contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("linkToken",token)))).andExpect(status().isForbidden());mvc.perform(get("/api/card/contract").header("Authorization",owner)).andExpect(status().isNotFound());}
+            if(path!=null){assertThat(context.getBean(silmu.portal.common.PrivateFiles.class).read(path)).isEqualTo(original);mvc.perform(get(url+"/pdf").header("Authorization",authorization)).andExpect(status().isNotFound());}
+        }
+        assertThat(context.getBean(ContractPreviewService.class).history(user,null,null,actor,"test").documents()).isEmpty();
+        long retained=contracts.saveDraft(new ContractForms.DraftForm(null,null,template,List.of(user),java.time.LocalDate.of(2027,1,1),java.time.LocalDate.of(2027,12,31),1000L,"Business","",null,null,null,null),actor,"test").getFirst();db.flush();
+        jdbc.update("UPDATE admin_user SET role_group_id=(SELECT id FROM role_group WHERE code='VIEWER') WHERE id=?",actor);em.clear();
+        mvc.perform(delete("/api/portal/contracts/"+retained).param("version",""+contracts.get(retained).getVersion()).header("Authorization",authorization)).andExpect(status().isForbidden());
+    }
     private byte[] contractSeal()throws Exception{var pixels=new java.awt.image.BufferedImage(40,20,java.awt.image.BufferedImage.TYPE_INT_ARGB);var pen=pixels.createGraphics();pen.setColor(java.awt.Color.RED);pen.drawLine(2,2,35,15);pen.dispose();var bytes=new java.io.ByteArrayOutputStream();javax.imageio.ImageIO.write(pixels,"png",bytes);return bytes.toByteArray();}
     @Test void templateRequiresACompanySealAndRetainsItOnRevision()throws Exception{
         var request=multipart("/api/portal/contracts/templates").param("name","Seal template").param("ko","").param("en","").param("vi","").param("th","").param("sheet",contracts.template(null).sheet()).header("Authorization",authorization);
