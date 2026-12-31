@@ -1490,7 +1490,7 @@ class PortalIntegrationTest {
         var created=postJson("/api/portal/contracts/from-template",Map.of("templateId",templateId,"userIds",List.of(user,other)),authorization);assertThat(created.size()).isEqualTo(2);long id=created.get(0).asLong();assertThat(contracts.get(created.get(1).asLong()).getCardUserId()).isEqualTo(other);
         var initial=contracts.snapshot(contracts.get(id));assertThat(initial.start()).isEqualTo("2027-01-01");assertThat(initial.sheet().product()).isZero();assertThat(initial.sheet().choicesConfirmed()).isFalse();
         contracts.send(id,contracts.get(id).getVersion(),null,actor,"test");
-        String token=crypto.decryptText(jdbc.queryForObject("SELECT token_enc FROM contract WHERE id=?",byte[].class,id));String auth=cardHeader(loginCard(token,"1234"));
+        String token=crypto.decryptText(jdbc.queryForObject("SELECT token_enc FROM contract WHERE id=?",byte[].class,id));String auth=cardHeader(postJson("/api/card/link",Map.of("linkToken",token),"").path("accessToken").asText());
         var view=json.readTree(mvc.perform(get("/api/card/contract").header("Authorization",auth)).andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));
         String oldHash=view.path("documentHash").asText();String oldProof=cardHeader(postJson("/api/card/contract/read",Map.of(),auth).path("accessToken").asText());
         mvc.perform(post("/api/card/contract/sign").header("Authorization",oldProof).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("documentHash",oldHash,"consent",true,"typedName","Recipient choices")))).andExpect(status().isBadRequest());
@@ -1509,13 +1509,43 @@ class PortalIntegrationTest {
         mvc.perform(put("/api/card/contract/choices").header("Authorization",auth).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(choices))).andExpect(status().isConflict());
         byte[] pdf=contracts.adminPdf(id,actor,"test");try(var document=org.apache.pdfbox.Loader.loadPDF(pdf)){assertThat(document.getNumberOfPages()).isEqualTo(2);assertThat(new org.apache.pdfbox.text.PDFTextStripper().getText(document)).contains("010-1234-5678");}
     }
+    @Test void contractLinksRemainScopedAndRejectExpiredCancelledSupersededAndInactiveAccess()throws Exception{
+        long user=create("Contract link","contract-link@example.invalid","4000000000000298");
+        long template=contracts.saveTemplate(new ContractForms.TemplateForm("Link scope",null,"Contract {{name}}","","",""),null,actor,"test");
+        var ids=contracts.saveDraft(new ContractForms.DraftForm(null,null,template,List.of(user),java.time.LocalDate.of(2027,1,1),java.time.LocalDate.of(2027,12,31),5000L,"Business","",null,null,null,null),actor,"test");
+        long id=ids.getFirst();contracts.send(id,contracts.get(id).getVersion(),null,actor,"test");
+        String token=crypto.decryptText(jdbc.queryForObject("SELECT token_enc FROM contract WHERE id=?",byte[].class,id));
+        String header=cardHeader(postJson("/api/card/link",Map.of("linkToken",token),"").path("accessToken").asText());
+        var record=contracts.get(id);org.springframework.test.util.ReflectionTestUtils.setField(record,"expiresAt",java.time.LocalDateTime.now(context.getBean(java.time.Clock.class)).minusSeconds(1));db.flush();
+        mvc.perform(post("/api/card/link").contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("linkToken",token)))).andExpect(status().isForbidden());
+        mvc.perform(get("/api/card/contract").header("Authorization",header)).andExpect(status().isForbidden());
+        org.springframework.test.util.ReflectionTestUtils.setField(record,"expiresAt",java.time.LocalDateTime.now(context.getBean(java.time.Clock.class)).plusDays(1));db.flush();
+        contracts.send(id,record.getVersion(),null,actor,"test");
+        mvc.perform(post("/api/card/link").contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("linkToken",token)))).andExpect(status().isForbidden());
+        mvc.perform(get("/api/card/contract").header("Authorization",header)).andExpect(status().isForbidden());
+        String replacement=crypto.decryptText(jdbc.queryForObject("SELECT token_enc FROM contract WHERE id=?",byte[].class,id));
+        header=cardHeader(postJson("/api/card/link",Map.of("linkToken",replacement),"").path("accessToken").asText());
+        db.get(SettlementEntities.Member.class,user).status="CLOSED";db.flush();
+        mvc.perform(post("/api/card/link").contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("linkToken",replacement)))).andExpect(status().isForbidden());
+        mvc.perform(get("/api/card/contract").header("Authorization",header)).andExpect(status().isForbidden());
+        db.get(SettlementEntities.Member.class,user).status="ACTIVE";db.flush();contracts.cancel(id,record.getVersion(),actor,"test");db.flush();
+        mvc.perform(post("/api/card/link").contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("linkToken",replacement)))).andExpect(status().isForbidden());
+        mvc.perform(get("/api/card/contract").header("Authorization",header)).andExpect(status().isForbidden());
+    }
     @Test void scopedContractReadProofSignAndPdfUsePublicJwtWithoutExposingAdminIdentity()throws Exception{
-        long user=create("Contract User","contract-flow@example.invalid","4000000000000220");db.get(SettlementEntities.Member.class,user).pinChangeRequired=false;
+        long user=create("Contract User","contract-flow@example.invalid","4000000000000220");
         long template=contracts.saveTemplate(new ContractForms.TemplateForm("Test contract",null,"테스트 {{name}}\n\n기간 {{start}} ~ {{end}}","Reference for {{name}}","",""),null,actor,"127.0.0.1");
         long id=contracts.saveDraft(new ContractForms.DraftForm(null,null,template,List.of(user),java.time.LocalDate.of(2027,1,1),java.time.LocalDate.of(2027,12,31),5000L,"Business only","Test only",null,null,null,null),actor,"127.0.0.1").getFirst();
         contracts.send(id,contracts.get(id).getVersion(),null,actor,"127.0.0.1");
-        String token=crypto.decryptText(jdbc.queryForObject("SELECT token_enc FROM contract WHERE id=?",byte[].class,id));String card=loginCard(token,"1234");
-        mvc.perform(post("/api/card/link").contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("linkToken",token)))).andExpect(status().isForbidden());
+        String token=crypto.decryptText(jdbc.queryForObject("SELECT token_enc FROM contract WHERE id=?",byte[].class,id));
+        var linkAccess=postJson("/api/card/link",Map.of("linkToken",token),"");String card=linkAccess.path("accessToken").asText();
+        assertThat(linkAccess.path("pinVerified").asBoolean()).isFalse();assertThat(linkAccess.path("contractId").asLong()).isEqualTo(id);assertThat(db.get(SettlementEntities.Member.class,user).pinChangeRequired).isTrue();
+        mvc.perform(get("/api/card/statements").header("Authorization",cardHeader(card))).andExpect(status().isForbidden());
+        mvc.perform(post("/api/card/pin").header("Authorization",cardHeader(card)).contentType(MediaType.APPLICATION_JSON).content("{\"pin\":\"9876\"}")).andExpect(status().isForbidden());
+        mvc.perform(get("/api/card/contracts/"+(id+1)+"/pdf").header("Authorization",cardHeader(card))).andExpect(status().isForbidden());
+        assertThat(jdbc.queryForObject("SELECT subject FROM mail_log WHERE contract_id=? AND type='CONTRACT_SIGN'",String.class,id)).isEqualTo("[CASBANK한국점] 2027년도 CB 카드 계약서 발송의 건");
+        String email=crypto.decryptText(jdbc.queryForObject("SELECT body_enc FROM mail_log WHERE contract_id=? AND type='CONTRACT_SIGN'",byte[].class,id));
+        assertThat(email).contains("안녕하세요 CB 카드 이용고객님 :)","2027년도 갱신 대상자분들은 계약서 내용 확인 후 1월 10일 이내 계약서 체결을 부탁드립니다.","문의사항이 있으신 경우 어하림에게 연락 부탁드립니다.","감사합니다.","/u/"+token+"/contract").doesNotContain("PIN으로 본인 확인");
         var view=mvc.perform(get("/api/card/contract").header("Authorization",cardHeader(card))).andExpect(status().isOk()).andReturn();String hash=json.readTree(view.getResponse().getContentAsString(StandardCharsets.UTF_8)).path("documentHash").asText();
         var sign=Map.of("documentHash",hash,"consent",true,"typedName","Contract User");
         mvc.perform(post("/api/card/contract/sign").header("Authorization",cardHeader(card)).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(sign))).andExpect(status().isBadRequest());

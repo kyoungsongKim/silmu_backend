@@ -92,8 +92,8 @@ public class CardPinService {
     public CardSession openLink(String token,String ip) {
         if(token==null||!token.matches("[A-Za-z0-9_-]{43}"))throw new ResponseStatusException(HttpStatus.FORBIDDEN);
         var ticket=ticket(token);
-        if(ticket.contractId()!=null||ticket.statementId()==0)throw new ResponseStatusException(HttpStatus.FORBIDDEN);
-        audit.event("CARD_USER",ticket.userId(),"LINK_SUCCESS","settlement:"+ticket.statementId(),ip);
-        return new CardSession(ticket.userId(),ticket.statementId(),ticket.authVersion(),SecretCrypto.digest(token),null,false);
+        if(ticket.contractId()==null&&ticket.statementId()==0)throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        audit.event("CARD_USER",ticket.userId(),"LINK_SUCCESS",ticket.contractId()==null?"settlement:"+ticket.statementId():"contract:"+ticket.contractId(),ip);
+        return new CardSession(ticket.userId(),ticket.statementId(),ticket.authVersion(),SecretCrypto.digest(token),ticket.contractId(),false);
     }
 }

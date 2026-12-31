@@ -56,6 +56,8 @@ add these settings to its backend environment file before deploying this version
 - `/api/card/*`: separate scoped short-lived card JWTs, PIN change, statement
   editing/submission and contract read acknowledgement/signature. Admin JWTs do
   not replace card authorization; link expiry and current status are checked.
+  Statement and contract email links open without PIN entry, scoped to that
+  document only; these sessions cannot change the account PIN.
 
 Card statement `/draft` and `/submit` accept `{ version, lines: [...] }` so
 all edited transaction rows can be saved atomically. Submission validates the
