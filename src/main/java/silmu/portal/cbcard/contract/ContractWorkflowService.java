@@ -141,7 +141,7 @@ public class ContractWorkflowService {
         var c=db.lock(id);if(!Objects.equals(c.version,version)||!"SIGNED".equals(c.getStatus()))throw new ResponseStatusException(HttpStatus.CONFLICT);
         var user=people.get(Member.class,c.getCardUserId());if(!"ACTIVE".equals(user.status))bad("cb.state");
         var signature=db.signature(id);
-        mail.enqueueContract(id,snapshot(c).email(),user.lang,"CONTRACT_COMPLETE",null,signature.signedAt.toString(),"contract:complete:user:"+id,signature.pdfPath);
+        mail.enqueueContract(id,snapshot(c).email(),user.lang,"CONTRACT_COMPLETE",null,signature.signedAt.toString(),"contract:complete:reviewed:"+id,signature.pdfPath);
         audit.record(actor,"SEND","contract:complete:"+id,ip);
     }
     public void reject(CardSession access,String reason,String ip){var c=accessible(access);if("SIGNED".equals(c.getStatus()))throw new ResponseStatusException(HttpStatus.CONFLICT);if(reason==null||reason.isBlank()||reason.length()>1000)bad("cb.reasonRequired");c.status("REJECTED");c.rejectionReason=reason;suppress(c.getId());

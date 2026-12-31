@@ -1521,13 +1521,17 @@ class PortalIntegrationTest {
         mvc.perform(post("/api/card/contract/sign-roles").header("Authorization",read).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(roles))).andExpect(status().isOk());
         mvc.perform(get("/api/card/contract").header("Authorization",auth)).andExpect(status().isOk()).andExpect(jsonPath("$.marks.agentName").value("대리인 이름")).andExpect(jsonPath("$.marks.userName").value("실사용자 이름")).andExpect(jsonPath("$.marks.agentImage").value(org.hamcrest.Matchers.startsWith("data:image/png;base64,"))).andExpect(jsonPath("$.marks.userImage").value(org.hamcrest.Matchers.startsWith("data:image/png;base64,")));
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_log WHERE contract_id=? AND type='CONTRACT_COMPLETE'",Integer.class,id)).isZero();
+        // Old releases automatically sent the completion mail. That history must not suppress an administrator's reviewed delivery.
+        var legacy=jdbc.queryForMap("SELECT pdf_path,signed_at FROM signature WHERE contract_id=?",id);
+        context.getBean(silmu.portal.mail.SettlementMailService.class).enqueueContract(id,"old-recipient@example.invalid","KO","CONTRACT_COMPLETE",null,legacy.get("signed_at").toString(),"contract:complete:user:"+id,(String)legacy.get("pdf_path"));
+        jdbc.update("UPDATE mail_log SET status='SENT' WHERE delivery_key=?","contract:complete:user:"+id);
         String sendBody=json.writeValueAsString(Map.of("version",contracts.get(id).getVersion()));
         mvc.perform(post("/api/portal/contracts/"+id+"/send-complete").header("Authorization",auth).contentType(MediaType.APPLICATION_JSON).content(sendBody)).andExpect(status().isUnauthorized());
         mvc.perform(post("/api/portal/contracts/"+id+"/send-complete").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("version",-1)))).andExpect(status().isConflict());
         mvc.perform(post("/api/portal/contracts/"+id+"/send-complete").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(sendBody)).andExpect(status().isOk());
         mvc.perform(post("/api/portal/contracts/"+id+"/send-complete").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(sendBody)).andExpect(status().isOk());
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_log WHERE contract_id=? AND type='CONTRACT_COMPLETE'",Integer.class,id)).isEqualTo(1);
-        var delivery=jdbc.queryForMap("SELECT subject,to_email,body_enc,attachment_path FROM mail_log WHERE contract_id=? AND type='CONTRACT_COMPLETE'",id);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_log WHERE contract_id=? AND type='CONTRACT_COMPLETE'",Integer.class,id)).isEqualTo(2);
+        var delivery=jdbc.queryForMap("SELECT subject,to_email,body_enc,attachment_path FROM mail_log WHERE contract_id=? AND type='CONTRACT_COMPLETE' AND to_email='recipient-choices@example.invalid'",id);
         assertThat(delivery.get("subject")).isEqualTo("[CASBANK한국점] CB카드 계약서 체결본 송부드립니다.");assertThat(delivery.get("to_email")).isEqualTo("recipient-choices@example.invalid");
         assertThat(crypto.decryptText((byte[])delivery.get("body_enc"))).contains("안녕하세요 CASBANK한국점 CB카드 담당입니다.","서명해주신 계약서 체결본을 발송드립니다.","문의 사항이 있으신 경우 연락 부탁드립니다.","감사합니다.").doesNotContain("/u/","PIN");
         assertThat(context.getBean(silmu.portal.common.PrivateFiles.class).read((String)delivery.get("attachment_path"))).isEqualTo(contracts.adminPdf(id,actor,"test"));
