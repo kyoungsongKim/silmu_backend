@@ -50,13 +50,13 @@ public class ContractWorkflowService {
         audit.record(actor,"DELETE","contract:"+id,ip);
     }
     public Snapshot snapshot(ContractRecord c){var s=read(c.contentSnapshot,Snapshot.class);if(s.texts()==null||s.texts().ko()==null)throw new ResponseStatusException(HttpStatus.NOT_FOUND);return s;}
-    public String seal(Snapshot s){return s.sealPath()==null?null:"data:image/png;base64,"+Base64.getEncoder().encodeToString(files.read(s.sealPath()));}
+    public String seal(Snapshot s){return image(s.sealPath());}
     public String hash(ContractRecord c){return SecretCrypto.digest(c.contentSnapshot);}
     public Marks marks(ContractRecord c){
         if(!"SIGNED".equals(c.getStatus()))return null;var signature=db.signature(c.getId());
         return new Marks(signature.typedName==null?snapshot(c).name():signature.typedName,image(signature.imagePath),signature.agentName,image(signature.agentImagePath));
     }
-    private String image(String path){return path==null?null:"data:image/png;base64,"+Base64.getEncoder().encodeToString(files.read(path));}
+    private String image(String path){return path==null?null:"data:image/png;base64,"+Base64.getEncoder().encodeToString(ContractImage.display(files.read(path)));}
     public DraftForm draft(Long id){
         if(id==null)return new DraftForm(null,null,null,List.of(),null,null,0L,"","","","","","");
         var c=get(id);if(!"DRAFT".equals(c.getStatus()))throw new ResponseStatusException(HttpStatus.CONFLICT);var s=snapshot(c);

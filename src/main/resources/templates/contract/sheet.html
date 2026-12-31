@@ -36,7 +36,7 @@
 <tr><th>필수제출 서류</th><td th:text="${d.contents['N23']}"></td></tr>
 </tbody></table>
 <p style="text-align:center;margin-top:5mm" th:text="${d.start}"></p>
-<table class="columns" style="margin-top:8mm"><tr><td class="column"><p th:text="${'서비스이용 사업부: '+d.unit}"></p><p>대리인 : <span th:text="${agentName}"></span> <img th:if="${agentSignatureImage!=null}" th:src="${agentSignatureImage}" style="max-width:100px;max-height:45px"/> (인)</p><p>카드실사용자: <span th:text="${typedName==null?d.name:typedName}"></span> <img th:if="${signatureImage!=null}" th:src="${signatureImage}" style="max-width:100px;max-height:45px"/> (인)</p></td><td class="column"><p th:text="${d.contents['T30']}"></p><p>대리인 : <span th:text="${d.contents['V31']}"></span> <img th:if="${sealImage!=null}" th:src="${sealImage}" style="max-width:100px;max-height:45px"/> (인)</p></td></tr></table>
+<table class="columns" style="margin-top:8mm"><tr><td class="column"><p th:text="${'서비스이용 사업부: '+d.unit}"></p><p>대리인 : <span th:text="${agentName}"></span> <span class="stamp">(인)<img th:if="${agentSignatureImage!=null}" th:src="${agentSignatureImage}"/></span></p><p>카드실사용자: <span th:text="${typedName==null?d.name:typedName}"></span> <span class="stamp">(인)<img th:if="${signatureImage!=null}" th:src="${signatureImage}"/></span></p></td><td class="column"><p th:text="${d.contents['T30']}"></p><p>대리인 : <span th:text="${d.contents['V31']}"></span> <span class="stamp">(인)<img th:if="${sealImage!=null}" th:src="${sealImage}"/></span></p></td></tr></table>
 <p th:if="${!#strings.isEmpty(d.special)}" th:text="${d.special}"></p>
 <div th:replace="~{contract/proof :: proof}"></div>
 </div>

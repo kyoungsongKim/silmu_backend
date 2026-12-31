@@ -26,5 +26,5 @@ public class ContractPdfService {
         }catch(Exception ex){throw new IllegalStateException("Contract PDF generation failed",ex);}
     }
     private InputStream font(String name){try{return new ClassPathResource("fonts/"+name).getInputStream();}catch(IOException ex){throw new UncheckedIOException(ex);}}
-    private String data(String path){return path==null?null:"data:image/png;base64,"+Base64.getEncoder().encodeToString(files.read(path));}
+    private String data(String path){return path==null?null:"data:image/png;base64,"+Base64.getEncoder().encodeToString(ContractImage.display(files.read(path)));}
 }
