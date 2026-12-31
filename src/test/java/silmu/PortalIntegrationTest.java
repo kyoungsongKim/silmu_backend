@@ -1534,6 +1534,12 @@ class PortalIntegrationTest {
         choices.put("version",contracts.get(id).getVersion());choices.put("documentHash",hash);
         mvc.perform(put("/api/card/contract/choices").header("Authorization",auth).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(choices))).andExpect(status().isConflict());
         byte[] pdf=contracts.adminPdf(id,actor,"test");try(var document=org.apache.pdfbox.Loader.loadPDF(pdf)){assertThat(document.getNumberOfPages()).isEqualTo(2);assertThat(new org.apache.pdfbox.text.PDFTextStripper().getText(document)).contains("010-1234-5678","대리인 이름","실사용자 이름");assertThat(document.getPage(1).getResources().getXObjectNames()).isNotEmpty();}
+        long page=jdbc.queryForObject("SELECT id FROM page WHERE page_code='CB-CON-01'",Long.class);
+        mvc.perform(put("/api/portal/management/permissions").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("rules",List.of(Map.of("pageId",page,"adminId",actor,"view",true,"send",false)))))).andExpect(status().isOk());
+        jdbc.update("UPDATE admin_user SET role_group_id=(SELECT id FROM role_group WHERE code='INDIVIDUAL') WHERE id=?",actor);em.clear();
+        mvc.perform(get("/api/portal/contracts/"+id).header("Authorization",authorization)).andExpect(status().isOk());
+        mvc.perform(get("/api/portal/contracts/draft").header("Authorization",authorization)).andExpect(status().isForbidden());
+        mvc.perform(post("/api/portal/contracts/"+id+"/send-complete").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(sendBody)).andExpect(status().isForbidden());
     }
     @Test void contractLinksRemainScopedAndRejectExpiredCancelledSupersededAndInactiveAccess()throws Exception{
         long user=create("Contract link","contract-link@example.invalid","4000000000000298");
