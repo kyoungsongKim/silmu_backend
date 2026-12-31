@@ -1534,12 +1534,15 @@ class PortalIntegrationTest {
     }
     @Test void scopedContractReadProofSignAndPdfUsePublicJwtWithoutExposingAdminIdentity()throws Exception{
         long user=create("Contract User","contract-flow@example.invalid","4000000000000220");
+        db.get(SettlementEntities.Member.class,user).pinChangeRequired=true;db.flush();
         long template=contracts.saveTemplate(new ContractForms.TemplateForm("Test contract",null,"테스트 {{name}}\n\n기간 {{start}} ~ {{end}}","Reference for {{name}}","",""),null,actor,"127.0.0.1");
         long id=contracts.saveDraft(new ContractForms.DraftForm(null,null,template,List.of(user),java.time.LocalDate.of(2027,1,1),java.time.LocalDate.of(2027,12,31),5000L,"Business only","Test only",null,null,null,null),actor,"127.0.0.1").getFirst();
         contracts.send(id,contracts.get(id).getVersion(),null,actor,"127.0.0.1");
         String token=crypto.decryptText(jdbc.queryForObject("SELECT token_enc FROM contract WHERE id=?",byte[].class,id));
         var linkAccess=postJson("/api/card/link",Map.of("linkToken",token),"");String card=linkAccess.path("accessToken").asText();
-        assertThat(linkAccess.path("pinVerified").asBoolean()).isFalse();assertThat(linkAccess.path("contractId").asLong()).isEqualTo(id);assertThat(db.get(SettlementEntities.Member.class,user).pinChangeRequired).isTrue();
+        assertThat(linkAccess.path("pinVerified").asBoolean()).isFalse();
+        assertThat(linkAccess.path("contractId").asLong()).isEqualTo(id);
+        assertThat(db.get(SettlementEntities.Member.class,user).pinChangeRequired).isTrue();
         mvc.perform(get("/api/card/statements").header("Authorization",cardHeader(card))).andExpect(status().isForbidden());
         mvc.perform(post("/api/card/pin").header("Authorization",cardHeader(card)).contentType(MediaType.APPLICATION_JSON).content("{\"pin\":\"9876\"}")).andExpect(status().isForbidden());
         mvc.perform(get("/api/card/contracts/"+(id+1)+"/pdf").header("Authorization",cardHeader(card))).andExpect(status().isForbidden());
