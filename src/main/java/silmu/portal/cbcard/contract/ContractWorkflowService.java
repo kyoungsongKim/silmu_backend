@@ -27,20 +27,26 @@ public class ContractWorkflowService {
         this.db=db;this.people=people;this.settings=settings;this.json=json;this.crypto=crypto;this.files=files;this.audit=audit;this.clock=clock;this.jdbc=jdbc;this.mail=mail;this.pdf=pdf;this.sheets=sheets;this.risks=risks;
     }
     public List<ContractTemplate> templates(){return db.templates();}
-    public TemplateForm template(Long id){if(id==null)return new TemplateForm("",null,"","","","",sheets.write(sheets.defaults()));var t=db.get(ContractTemplate.class,id);var texts=read(t.clauses,MapTexts.class);return new TemplateForm(t.name,t.id,texts.ko(),texts.en(),texts.vi(),texts.th(),t.sheet);}
+    public TemplateForm template(Long id){if(id==null)return new TemplateForm("",null,"","","","",sheets.write(sheets.defaults()));var t=db.get(ContractTemplate.class,id);var texts=read(t.clauses,MapTexts.class);return new TemplateForm(t.name,t.id,texts.ko(),texts.en(),texts.vi(),texts.th(),t.sheet,null,image(t.sealPath));}
     public long saveTemplate(TemplateForm form,byte[] seal,long actor,String ip){
         String sheet=form.sheet()==null||form.sheet().isBlank()?null:sheets.write(sheets.parse(form.sheet()));
         if(sheet==null&&(form.ko()==null||form.ko().isBlank()))bad("cb.invalid");
         settings.lock("contract.link_valid_days").orElseThrow();var previous=form.baseId()==null?null:db.get(ContractTemplate.class,form.baseId());
         var t=new ContractTemplate();t.name=form.name().trim();t.version=db.nextVersion(t.name);
         t.clauses=write(new MapTexts(form.ko(),text(form.en()),text(form.vi()),text(form.th())));t.sheet=sheet;t.variables=write(List.of("name","unit","email","cards","start","end","limit","scope","special","previousLate","issueDay","dueDay"));
-        t.sealPath=seal!=null&&seal.length>0?files.store(ContractImage.png(seal)):previous==null?null:previous.sealPath;
+        t.sealPath=form.sealData()!=null&&!form.sealData().isBlank()?files.store(ContractImage.data(form.sealData())):seal!=null&&seal.length>0?files.store(ContractImage.png(seal)):previous==null?null:previous.sealPath;
+        if(t.sealPath==null)bad("cw.sealRequired");
         db.save(t);audit.record(actor,"CREATE","contract_template:"+t.id+":"+t.version,ip);return t.id;
     }
     public ContractRecord get(long id){return db.get(ContractRecord.class,id);}
     public Snapshot snapshot(ContractRecord c){var s=read(c.contentSnapshot,Snapshot.class);if(s.texts()==null||s.texts().ko()==null)throw new ResponseStatusException(HttpStatus.NOT_FOUND);return s;}
     public String seal(Snapshot s){return s.sealPath()==null?null:"data:image/png;base64,"+Base64.getEncoder().encodeToString(files.read(s.sealPath()));}
     public String hash(ContractRecord c){return SecretCrypto.digest(c.contentSnapshot);}
+    public Marks marks(ContractRecord c){
+        if(!"SIGNED".equals(c.getStatus()))return null;var signature=db.signature(c.getId());
+        return new Marks(signature.typedName==null?snapshot(c).name():signature.typedName,image(signature.imagePath),signature.agentName,image(signature.agentImagePath));
+    }
+    private String image(String path){return path==null?null:"data:image/png;base64,"+Base64.getEncoder().encodeToString(files.read(path));}
     public DraftForm draft(Long id){
         if(id==null)return new DraftForm(null,null,null,List.of(),null,null,0L,"","","","","","");
         var c=get(id);if(!"DRAFT".equals(c.getStatus()))throw new ResponseStatusException(HttpStatus.CONFLICT);var s=snapshot(c);
@@ -121,16 +127,22 @@ public class ContractWorkflowService {
         if(!readConfirmed||!form.consent()||!hash(c).equals(form.documentHash()))bad("cw.readRequired");
         var s=snapshot(c);String typed=text(form.typedName()).trim();String image=null;
         if(s.sheet()!=null&&Boolean.FALSE.equals(s.sheet().choicesConfirmed()))bad("cs.choicesRequired");
-        if(!typed.isEmpty()&&!typed.equals(s.name()))bad("cw.nameMismatch");
+        if(text(form.agentName()).isBlank()&&!typed.isEmpty()&&!typed.equals(s.name()))bad("cw.nameMismatch");
         if(form.signatureData()!=null&&!form.signatureData().isBlank())image=files.store(ContractImage.data(form.signatureData()));
         if(typed.isEmpty()&&image==null)bad("cw.invalidSignature");
         var signature=new ContractSignature();signature.contractId=c.getId();signature.typedName=typed.isEmpty()?null:typed;signature.imagePath=image;
+        signature.agentName=text(form.agentName()).isBlank()?null:form.agentName().strip();
+        if(form.agentSignatureData()!=null&&!form.agentSignatureData().isBlank())signature.agentImagePath=files.store(ContractImage.data(form.agentSignatureData()));
         signature.signedAt=LocalDateTime.now(clock).withNano(0);signature.ip=ip;signature.userAgent=text(userAgent).substring(0,Math.min(1000,text(userAgent).length()));signature.docHash=hash(c);
         signature.pdfPath=files.store(pdf.create(s,signature));db.save(signature);c.sign(signature.signedAt);suppress(c.getId());db.flush();
-        var user=people.get(Member.class,c.getCardUserId());String token=crypto.decryptText(c.tokenEnc);
-        mail.enqueueContract(c.getId(),s.email(),user.lang,"CONTRACT_COMPLETE",token,signature.signedAt.toString(),"contract:complete:user:"+c.getId(),signature.pdfPath);
-        if(c.createdBy!=null){var recipients=jdbc.queryForList("SELECT email FROM admin_user WHERE id=? AND status='ACTIVE'",String.class,c.createdBy);if(!recipients.isEmpty())mail.enqueueContract(c.getId(),recipients.getFirst(),"KO","CONTRACT_COMPLETE",null,signature.signedAt.toString(),"contract:complete:admin:"+c.getId(),signature.pdfPath);}
         audit.event("CARD_USER",access.userId(),"SIGN","contract:"+c.getId()+":"+signature.docHash,ip);
+    }
+    public void sendComplete(long id,long version,long actor,String ip){
+        var c=db.lock(id);if(!Objects.equals(c.version,version)||!"SIGNED".equals(c.getStatus()))throw new ResponseStatusException(HttpStatus.CONFLICT);
+        var user=people.get(Member.class,c.getCardUserId());if(!"ACTIVE".equals(user.status))bad("cb.state");
+        var signature=db.signature(id);
+        mail.enqueueContract(id,snapshot(c).email(),user.lang,"CONTRACT_COMPLETE",null,signature.signedAt.toString(),"contract:complete:user:"+id,signature.pdfPath);
+        audit.record(actor,"SEND","contract:complete:"+id,ip);
     }
     public void reject(CardSession access,String reason,String ip){var c=accessible(access);if("SIGNED".equals(c.getStatus()))throw new ResponseStatusException(HttpStatus.CONFLICT);if(reason==null||reason.isBlank()||reason.length()>1000)bad("cb.reasonRequired");c.status("REJECTED");c.rejectionReason=reason;suppress(c.getId());
         if(c.createdBy!=null){var recipients=jdbc.queryForList("SELECT email FROM admin_user WHERE id=? AND status='ACTIVE'",String.class,c.createdBy);if(!recipients.isEmpty())mail.enqueueContract(c.getId(),recipients.getFirst(),"KO","CONTRACT_REJECTED",null,LocalDateTime.now(clock).toString(),"contract:rejected:"+c.getId(),null);}

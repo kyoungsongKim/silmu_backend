@@ -37,7 +37,7 @@ public class SettlementMailService {
         String link=token==null?baseUrl+"/admin/cb/contracts":baseUrl+"/u/"+token+"/contract";
         String bodyText="";var custom=jdbc.queryForList("SELECT subject,body FROM mail_template WHERE type=? AND lang=?",type,language);
         if(!custom.isEmpty()){subject=(String)custom.getFirst().get("subject");bodyText=((String)custom.getFirst().get("body")).replace("{{link}}",link).replace("{{due}}",due);}
-        var context=new Context(locale,Map.of("link",link,"due",due,"body",bodyText));
+        var context=new Context(locale,Map.of("link",link,"due",due,"body",bodyText,"complete","CONTRACT_COMPLETE".equals(type)));
         byte[] body=crypto.encryptText(templates.process("mail/contract",context));
         var now=LocalDateTime.now(clock);
         jdbc.update("INSERT INTO mail_log(type,to_email,subject,status,retry_count,delivery_key,contract_id,body_enc,next_attempt_at,attachment_path,request_key,scheduled_at,created_at) VALUES (?,?,?,'PENDING',0,?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE id=id",

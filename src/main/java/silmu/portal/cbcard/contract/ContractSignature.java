@@ -9,4 +9,5 @@ public class ContractSignature {
     Long contractId;String imagePath;String typedName;LocalDateTime signedAt;String ip;String userAgent;
     @JdbcTypeCode(SqlTypes.CHAR) String docHash;
     String pdfPath;
+    String agentName;String agentImagePath;
 }

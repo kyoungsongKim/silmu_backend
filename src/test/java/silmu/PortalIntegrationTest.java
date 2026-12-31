@@ -1447,7 +1447,7 @@ class PortalIntegrationTest {
         int year=java.time.Year.now(context.getBean(java.time.Clock.class)).getValue();
         var zero=risks.rows(year,null,null).stream().filter(r->r.userId()==user).findFirst().orElseThrow();assertThat(zero.score()).isZero();assertThat(zero.grade()).isEqualTo("A");
         assertThat(master.members(null,null,"ACTIVE").stream().filter(r->r.id()==user).findFirst().orElseThrow().grade()).isEqualTo("A");
-        long template=contracts.saveTemplate(new ContractForms.TemplateForm("Corrected grade",null,"","","","",contracts.template(null).sheet()),null,actor,"test");
+        long template=contracts.saveTemplate(new ContractForms.TemplateForm("Corrected grade",null,"","","","",contracts.template(null).sheet()),contractSeal(),actor,"test");
         var quote=contracts.quote(new ContractForms.QuoteForm(template,List.of(user),java.time.LocalDate.of(year+1,1,1),1)).getFirst();assertThat(quote.grade()).isEqualTo("A");assertThat(quote.feeOne()).isEqualTo(840000L);
         for(int count=0;count<=11;count++){
             var input=risks.assessment(user,year);risks.saveAssessment(user,year,new silmu.portal.cbcard.settlement.risk.RiskAssessmentForm(input.version(),count,0,0,"Boundary"),actor,"test");
@@ -1465,7 +1465,7 @@ class PortalIntegrationTest {
         risks.saveAssessment(user,2026,new silmu.portal.cbcard.settlement.risk.RiskAssessmentForm(null,2,0,0,"Prior year"),actor,"test");
         risks.saveAssessment(user,2027,new silmu.portal.cbcard.settlement.risk.RiskAssessmentForm(null,10,0,0,"Contract year"),actor,"test");
         var fresh=contracts.template(null);assertThat(fresh.sheet()).contains("50,000CAS");
-        long template=contracts.saveTemplate(new ContractForms.TemplateForm("Excel template",null,"","","","",fresh.sheet()),null,actor,"test");
+        long template=contracts.saveTemplate(new ContractForms.TemplateForm("Excel template",null,"","","","",fresh.sheet()),contractSeal(),actor,"test");
         mvc.perform(get("/api/portal/contracts/quote").param("templateId",""+template).param("userIds",""+user).param("start","2027-01-01")).andExpect(status().isUnauthorized());
         mvc.perform(get("/api/portal/contracts/quote").param("templateId",""+template).param("userIds",""+user).param("start","2027-01-01").param("product","2").header("Authorization",authorization)).andExpect(status().isOk()).andExpect(jsonPath("$[0].evaluationYear").value(2026)).andExpect(jsonPath("$[0].grade").value("B")).andExpect(jsonPath("$[0].selectedFee").value(480000));
         long id=contracts.saveDraft(new ContractForms.DraftForm(null,null,template,List.of(user),java.time.LocalDate.of(2027,1,1),java.time.LocalDate.of(2027,12,31),3000000L,"Business only","Special",null,null,null,null,2,3),actor,"test").getFirst();
@@ -1480,17 +1480,27 @@ class PortalIntegrationTest {
         long excluded=contracts.saveDraft(new ContractForms.DraftForm(null,null,template,List.of(user),java.time.LocalDate.of(2027,1,1),java.time.LocalDate.of(2027,12,31),1000L,"Business","",null,null,null,null,1,1),actor,"test").getFirst();db.flush();
         assertThat(contracts.snapshot(contracts.get(excluded)).sheet().grade()).isEqualTo("F");contracts.send(excluded,contracts.get(excluded).getVersion(),null,actor,"test");assertThat(contracts.get(excluded).getStatus()).isEqualTo("SENT");
     }
+    private byte[] contractSeal()throws Exception{var pixels=new java.awt.image.BufferedImage(40,20,java.awt.image.BufferedImage.TYPE_INT_ARGB);var pen=pixels.createGraphics();pen.setColor(java.awt.Color.RED);pen.drawLine(2,2,35,15);pen.dispose();var bytes=new java.io.ByteArrayOutputStream();javax.imageio.ImageIO.write(pixels,"png",bytes);return bytes.toByteArray();}
+    @Test void templateRequiresACompanySealAndRetainsItOnRevision()throws Exception{
+        var request=multipart("/api/portal/contracts/templates").param("name","Seal template").param("ko","").param("en","").param("vi","").param("th","").param("sheet",contracts.template(null).sheet()).header("Authorization",authorization);
+        mvc.perform(request).andExpect(status().isBadRequest());
+        String image="data:image/png;base64,"+Base64.getEncoder().encodeToString(contractSeal());
+        long id=json.readTree(mvc.perform(multipart("/api/portal/contracts/templates").param("name","Seal template").param("ko","").param("en","").param("vi","").param("th","").param("sheet",contracts.template(null).sheet()).param("sealData",image).header("Authorization",authorization)).andExpect(status().isOk()).andReturn().getResponse().getContentAsString()).path("id").asLong();
+        assertThat(contracts.template(id).sealImage()).startsWith("data:image/png;base64,");
+        long next=contracts.saveTemplate(contracts.template(id),null,actor,"test");assertThat(contracts.template(next).sealImage()).isEqualTo(contracts.template(id).sealImage());
+    }
     @Test void recipientsChooseContractDetailsAndOnlyTheUpdatedDocumentCanBeSigned()throws Exception{
         long user=create("Recipient choices","recipient-choices@example.invalid","4000000000000295");
         long other=create("Second recipient","recipient-two@example.invalid","4000000000000296");
         boolean originalSms=db.get(SettlementEntities.Member.class,user).smsFeeEnabled;
         db.get(SettlementEntities.Member.class,user).pinChangeRequired=false;
         var template=contracts.template(null);
-        long templateId=contracts.saveTemplate(new ContractForms.TemplateForm("Reusable recipient template",null,"","","","",template.sheet()),null,actor,"test");
+        long templateId=contracts.saveTemplate(new ContractForms.TemplateForm("Reusable recipient template",null,"","","","",template.sheet()),contractSeal(),actor,"test");
         var created=postJson("/api/portal/contracts/from-template",Map.of("templateId",templateId,"userIds",List.of(user,other)),authorization);assertThat(created.size()).isEqualTo(2);long id=created.get(0).asLong();assertThat(contracts.get(created.get(1).asLong()).getCardUserId()).isEqualTo(other);
         var initial=contracts.snapshot(contracts.get(id));assertThat(initial.start()).isEqualTo("2027-01-01");assertThat(initial.sheet().product()).isZero();assertThat(initial.sheet().choicesConfirmed()).isFalse();
         contracts.send(id,contracts.get(id).getVersion(),null,actor,"test");
         String token=crypto.decryptText(jdbc.queryForObject("SELECT token_enc FROM contract WHERE id=?",byte[].class,id));String auth=cardHeader(postJson("/api/card/link",Map.of("linkToken",token),"").path("accessToken").asText());
+        mvc.perform(post("/api/portal/contracts/"+id+"/send-complete").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("version",contracts.get(id).getVersion())))).andExpect(status().isConflict());
         var view=json.readTree(mvc.perform(get("/api/card/contract").header("Authorization",auth)).andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));
         String oldHash=view.path("documentHash").asText();String oldProof=cardHeader(postJson("/api/card/contract/read",Map.of(),auth).path("accessToken").asText());
         mvc.perform(post("/api/card/contract/sign").header("Authorization",oldProof).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("documentHash",oldHash,"consent",true,"typedName","Recipient choices")))).andExpect(status().isBadRequest());
@@ -1504,14 +1514,30 @@ class PortalIntegrationTest {
         mvc.perform(put("/api/card/contract/choices").header("Authorization",auth).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(choices))).andExpect(status().isConflict());
         var sign=Map.of("documentHash",hash,"consent",true,"typedName","Recipient choices");
         mvc.perform(post("/api/card/contract/sign").header("Authorization",oldProof).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(sign))).andExpect(status().isBadRequest());
-        String read=cardHeader(postJson("/api/card/contract/read",Map.of(),auth).path("accessToken").asText());mvc.perform(post("/api/card/contract/sign").header("Authorization",read).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(sign))).andExpect(status().isOk());
+        String read=cardHeader(postJson("/api/card/contract/read",Map.of(),auth).path("accessToken").asText());
+        var pixels=new java.awt.image.BufferedImage(40,20,java.awt.image.BufferedImage.TYPE_INT_ARGB);var pen=pixels.createGraphics();pen.setColor(java.awt.Color.BLACK);pen.drawLine(2,2,35,15);pen.dispose();var bytes=new java.io.ByteArrayOutputStream();javax.imageio.ImageIO.write(pixels,"png",bytes);String image="data:image/png;base64,"+Base64.getEncoder().encodeToString(bytes.toByteArray());
+        var roles=Map.of("documentHash",hash,"consent",true,"typedName","실사용자 이름","signatureData",image,"agentName","대리인 이름","agentSignatureData",image);
+        mvc.perform(post("/api/card/contract/sign-roles").header("Authorization",read).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("documentHash",hash,"consent",true,"typedName","실사용자 이름","agentName","")))) .andExpect(status().isBadRequest());
+        mvc.perform(post("/api/card/contract/sign-roles").header("Authorization",read).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(roles))).andExpect(status().isOk());
+        mvc.perform(get("/api/card/contract").header("Authorization",auth)).andExpect(status().isOk()).andExpect(jsonPath("$.marks.agentName").value("대리인 이름")).andExpect(jsonPath("$.marks.userName").value("실사용자 이름")).andExpect(jsonPath("$.marks.agentImage").value(org.hamcrest.Matchers.startsWith("data:image/png;base64,"))).andExpect(jsonPath("$.marks.userImage").value(org.hamcrest.Matchers.startsWith("data:image/png;base64,")));
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_log WHERE contract_id=? AND type='CONTRACT_COMPLETE'",Integer.class,id)).isZero();
+        String sendBody=json.writeValueAsString(Map.of("version",contracts.get(id).getVersion()));
+        mvc.perform(post("/api/portal/contracts/"+id+"/send-complete").header("Authorization",auth).contentType(MediaType.APPLICATION_JSON).content(sendBody)).andExpect(status().isUnauthorized());
+        mvc.perform(post("/api/portal/contracts/"+id+"/send-complete").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(Map.of("version",-1)))).andExpect(status().isConflict());
+        mvc.perform(post("/api/portal/contracts/"+id+"/send-complete").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(sendBody)).andExpect(status().isOk());
+        mvc.perform(post("/api/portal/contracts/"+id+"/send-complete").header("Authorization",authorization).contentType(MediaType.APPLICATION_JSON).content(sendBody)).andExpect(status().isOk());
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_log WHERE contract_id=? AND type='CONTRACT_COMPLETE'",Integer.class,id)).isEqualTo(1);
+        var delivery=jdbc.queryForMap("SELECT subject,to_email,body_enc,attachment_path FROM mail_log WHERE contract_id=? AND type='CONTRACT_COMPLETE'",id);
+        assertThat(delivery.get("subject")).isEqualTo("[CASBANK한국점] CB카드 계약서 체결본 송부드립니다.");assertThat(delivery.get("to_email")).isEqualTo("recipient-choices@example.invalid");
+        assertThat(crypto.decryptText((byte[])delivery.get("body_enc"))).contains("안녕하세요 CASBANK한국점 CB카드 담당입니다.","서명해주신 계약서 체결본을 발송드립니다.","문의 사항이 있으신 경우 연락 부탁드립니다.","감사합니다.").doesNotContain("/u/","PIN");
+        assertThat(context.getBean(silmu.portal.common.PrivateFiles.class).read((String)delivery.get("attachment_path"))).isEqualTo(contracts.adminPdf(id,actor,"test"));
         choices.put("version",contracts.get(id).getVersion());choices.put("documentHash",hash);
         mvc.perform(put("/api/card/contract/choices").header("Authorization",auth).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(choices))).andExpect(status().isConflict());
-        byte[] pdf=contracts.adminPdf(id,actor,"test");try(var document=org.apache.pdfbox.Loader.loadPDF(pdf)){assertThat(document.getNumberOfPages()).isEqualTo(2);assertThat(new org.apache.pdfbox.text.PDFTextStripper().getText(document)).contains("010-1234-5678");}
+        byte[] pdf=contracts.adminPdf(id,actor,"test");try(var document=org.apache.pdfbox.Loader.loadPDF(pdf)){assertThat(document.getNumberOfPages()).isEqualTo(2);assertThat(new org.apache.pdfbox.text.PDFTextStripper().getText(document)).contains("010-1234-5678","대리인 이름","실사용자 이름");assertThat(document.getPage(1).getResources().getXObjectNames()).isNotEmpty();}
     }
     @Test void contractLinksRemainScopedAndRejectExpiredCancelledSupersededAndInactiveAccess()throws Exception{
         long user=create("Contract link","contract-link@example.invalid","4000000000000298");
-        long template=contracts.saveTemplate(new ContractForms.TemplateForm("Link scope",null,"Contract {{name}}","","",""),null,actor,"test");
+        long template=contracts.saveTemplate(new ContractForms.TemplateForm("Link scope",null,"Contract {{name}}","","",""),contractSeal(),actor,"test");
         var ids=contracts.saveDraft(new ContractForms.DraftForm(null,null,template,List.of(user),java.time.LocalDate.of(2027,1,1),java.time.LocalDate.of(2027,12,31),5000L,"Business","",null,null,null,null),actor,"test");
         long id=ids.getFirst();contracts.send(id,contracts.get(id).getVersion(),null,actor,"test");
         String token=crypto.decryptText(jdbc.queryForObject("SELECT token_enc FROM contract WHERE id=?",byte[].class,id));
@@ -1535,7 +1561,7 @@ class PortalIntegrationTest {
     @Test void scopedContractReadProofSignAndPdfUsePublicJwtWithoutExposingAdminIdentity()throws Exception{
         long user=create("Contract User","contract-flow@example.invalid","4000000000000220");
         db.get(SettlementEntities.Member.class,user).pinChangeRequired=true;db.flush();
-        long template=contracts.saveTemplate(new ContractForms.TemplateForm("Test contract",null,"테스트 {{name}}\n\n기간 {{start}} ~ {{end}}","Reference for {{name}}","",""),null,actor,"127.0.0.1");
+        long template=contracts.saveTemplate(new ContractForms.TemplateForm("Test contract",null,"테스트 {{name}}\n\n기간 {{start}} ~ {{end}}","Reference for {{name}}","",""),contractSeal(),actor,"127.0.0.1");
         long id=contracts.saveDraft(new ContractForms.DraftForm(null,null,template,List.of(user),java.time.LocalDate.of(2027,1,1),java.time.LocalDate.of(2027,12,31),5000L,"Business only","Test only",null,null,null,null),actor,"127.0.0.1").getFirst();
         contracts.send(id,contracts.get(id).getVersion(),null,actor,"127.0.0.1");
         String token=crypto.decryptText(jdbc.queryForObject("SELECT token_enc FROM contract WHERE id=?",byte[].class,id));

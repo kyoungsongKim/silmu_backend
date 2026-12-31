@@ -17,6 +17,7 @@ public class ContractPdfService {
         context.setVariable("ip",signature.ip);context.setVariable("agent",signature.userAgent);context.setVariable("documentHash",signature.docHash);
         context.setVariable("contractId",signature.contractId);
         context.setVariable("signatureImage",data(signature.imagePath));context.setVariable("sealImage",data(snapshot.sealPath()));
+        context.setVariable("agentName",signature.agentName);context.setVariable("agentSignatureImage",data(signature.agentImagePath));
         context.setVariable("translations",List.of(snapshot.texts().en(),snapshot.texts().vi(),snapshot.texts().th()).stream().filter(v->v!=null&&!v.isBlank()).toList());
         try(var out=new ByteArrayOutputStream()){
             var builder=new PdfRendererBuilder();builder.useFastMode();
